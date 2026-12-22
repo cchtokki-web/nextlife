@@ -1,8 +1,14 @@
 import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
 import { initialParams } from '@/infrastructure/storage/localStore';
-import { buildSimulationContextText, POST } from '@/app/api/ai-advisor/route';
+import * as route from '@/app/api/ai-advisor/route';
+import { POST } from '@/app/api/ai-advisor/route';
+import { buildSimulationContextText } from '@/app/api/ai-advisor/advisorHandler';
 import { SimulationResult, StrategyRecommendation, UtilityBreakdown } from '@/core/entities/types';
 import type { NextRequest } from 'next/server';
+
+test('route exposes only supported Next.js route exports', () => {
+  expect(Object.keys(route).sort()).toEqual(['POST', 'runtime']);
+});
 
 const baseUtility: UtilityBreakdown = {
   score: 76,

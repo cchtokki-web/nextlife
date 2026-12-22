@@ -216,10 +216,12 @@ export function hardSpendingFloorTarget(goal: RetirementGoal): number | undefine
   return targetValue;
 }
 
+export const MAX_RETIREMENT_GOAL_AGE = 120;
+
 function normalizeTargetValue(goal: RetirementGoal): number | undefined {
   if (goal.targetValue === undefined || !Number.isFinite(goal.targetValue)) return undefined;
   if (goal.type === 'EARLY_RETIREMENT') {
-    return Math.min(120, Math.max(1, goal.targetValue));
+    return Math.min(MAX_RETIREMENT_GOAL_AGE, Math.max(1, goal.targetValue));
   }
   return Math.max(0, goal.targetValue);
 }

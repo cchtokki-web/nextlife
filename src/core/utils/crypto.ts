@@ -131,7 +131,8 @@ export async function decryptData<T = unknown>(payload: EncryptedData, code: str
       iv: new Uint8Array(ivBuf)
     },
     key,
-    ciphertextBuf
+    // A typed-array view is accepted across JS realms (e.g. jsdom and Node Web Crypto).
+    new Uint8Array(ciphertextBuf)
   );
   
   const decoder = new TextDecoder();

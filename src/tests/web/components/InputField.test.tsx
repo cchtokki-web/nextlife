@@ -92,21 +92,21 @@ describe('InputField - disabled일 때의 스테퍼 버튼', () => {
   test('읽기 전용 숫자 입력에도 스테퍼를 표시하지 않는다', () => {
     render(<InputField label="수익률" type="number" value={7} readOnly />);
     expect(screen.getByLabelText('수익률')).toHaveAttribute('readonly');
-    expect(screen.queryByRole('button', { name: 'Increase value' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Decrease value' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '수익률 증가' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '수익률 감소' })).toBeNull();
   });
   test('disabled면 스테퍼 버튼을 렌더하지 않는다', () => {
     render(<InputField label="연 성장률" type="number" value={5} onChange={vi.fn()} disabled />);
 
-    expect(screen.queryByLabelText('Increase value')).not.toBeInTheDocument();
-    expect(screen.queryByLabelText('Decrease value')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('연 성장률 증가')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('연 성장률 감소')).not.toBeInTheDocument();
   });
 
   test('disabled가 아니면 스테퍼 버튼이 그대로 있다', () => {
     render(<InputField label="연 성장률" type="number" value={5} onChange={vi.fn()} />);
 
-    expect(screen.getByLabelText('Increase value')).toBeInTheDocument();
-    expect(screen.getByLabelText('Decrease value')).toBeInTheDocument();
+    expect(screen.getByLabelText('연 성장률 증가')).toBeInTheDocument();
+    expect(screen.getByLabelText('연 성장률 감소')).toBeInTheDocument();
   });
 
   test('disabled면 onStepUp/onStepDown 콜백형 스테퍼도 노출하지 않는다', () => {
@@ -118,14 +118,14 @@ describe('InputField - disabled일 때의 스테퍼 버튼', () => {
       />
     );
 
-    expect(screen.queryByLabelText('Increase value')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('사적연금 저율과세 한도 증가')).not.toBeInTheDocument();
   });
 
   test('스테퍼로 값을 올리면 onChange가 발화한다(활성 상태의 기존 동작)', () => {
     const onChange = vi.fn();
     render(<InputField label="연 성장률" type="number" value={5} onChange={onChange} />);
 
-    fireEvent.click(screen.getByLabelText('Increase value'));
+    fireEvent.click(screen.getByLabelText('연 성장률 증가'));
 
     expect(onChange).toHaveBeenCalled();
   });

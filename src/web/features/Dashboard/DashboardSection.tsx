@@ -42,8 +42,10 @@ import { describeSentinelAxes } from './sentinelAxisLabels';
 import { LegacySimulationAdapter } from '../../../core/domain/input/LegacySimulationAdapter';
 import { LegacyEvaluationEngine } from '../../../core/evaluation/LegacyEvaluationEngine';
 import { GoalChangeSuggestions } from './recommendation/GoalChangeSuggestions';
+import { RetirementDelayPreview } from './kpi/RetirementDelayPreview';
 
 interface DashboardSectionProps {
+  scenarioId?: string | null;
   goalChangeParams?: SimulationParams;
   onApplyGoalChange?: (params: SimulationParams) => void;
   onUndoGoalChange?: () => void;
@@ -85,6 +87,7 @@ interface DashboardSectionProps {
 // 판정·확률·목표 생활비·기말자산을 다른 이름으로 다시 말했고, 「AI 추천 전략」 체크리스트는
 // ②와 다른 축(평생 효용 점수)으로 두 번째 추천을 냈다. 같은 사실은 한 곳에서만 말한다.
 export const DashboardSection: React.FC<DashboardSectionProps> = ({
+  scenarioId,
   params: rawParams,
   result,
   compareResults = [],
@@ -352,6 +355,11 @@ export const DashboardSection: React.FC<DashboardSectionProps> = ({
           {currentGoalProbability === undefined && (
             <p className={styles.deterministicNote}>확률 검증 전에는 기준 시나리오의 생존·생활비 부족 여부만 진단합니다.</p>
           )}
+          <RetirementDelayPreview
+            key={JSON.stringify([scenarioId, rawParams, result.calculatedTargetSpending])}
+            params={rawParams}
+            sustainableMonthly={result.calculatedTargetSpending}
+          />
         </section>
       </DashboardGroup>
 
@@ -423,11 +431,11 @@ export const DashboardSection: React.FC<DashboardSectionProps> = ({
               planOutcome={planOutcome}
               monteCarlo={monteCarloForDisplay}
             />
-            <div className={styles.chartTabs} role="tablist" aria-label="현금흐름 차트 선택">
-              <button type="button" role="tab" aria-selected={compositionChart === 'income'} onClick={() => setCompositionChart('income')}>소득 구성</button>
-              <button type="button" role="tab" aria-selected={compositionChart === 'spending'} onClick={() => setCompositionChart('spending')}>지출 구성</button>
+            <div className={styles.chartTabs} role="group" aria-label="현금흐름 차트 선택">
+              <button type="button" aria-pressed={compositionChart === 'income'} onClick={() => setCompositionChart('income')}>소득 구성</button>
+              <button type="button" aria-pressed={compositionChart === 'spending'} onClick={() => setCompositionChart('spending')}>지출 구성</button>
             </div>
-            <div role="tabpanel">
+            <div>
               {compositionChart === 'income' ? (
                 <IncomeCompositionChart
                   params={params}

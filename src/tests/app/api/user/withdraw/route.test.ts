@@ -15,7 +15,12 @@ import type { Session } from 'next-auth';
 import { getServerSession } from 'next-auth/next';
 import { prisma } from '@/infrastructure/db/prisma';
 import { isRateLimited } from '@/core/utils/rateLimiter';
+import * as route from '@/app/api/user/withdraw/route';
 import { POST } from '@/app/api/user/withdraw/route';
+
+test('route exposes only supported Next.js route exports', () => {
+  expect(Object.keys(route)).toEqual(['POST']);
+});
 
 const USER_ID = 'user-1';
 const sessionMock = vi.mocked(getServerSession);
