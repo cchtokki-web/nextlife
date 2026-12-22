@@ -1,5 +1,26 @@
 # Composite stress — isolated MVP, not release-ready
 
+## Reusable price-index building block (not integrated into composite)
+
+`createPriceIndexSchedule` is isolated from the legacy engine and composite MVP.
+It accepts 1–121 zero-based years, a whole-basis-point annual rate of 0–2000,
+optionally an inclusive shock window with a whole-basis-point increase of 0–3000.
+Each year opens at the previous year's closing index (initially 1). The opening
+index applies through month-end 11; the year's rate applies at month-end 12,
+which equals year-end. All shock effects persist in subsequent index levels.
+Indices are exact, unreduced rational strings. Conversions accept nonnegative
+safe-integer KRW, use exact integer arithmetic and round half up to whole won;
+unsafe outputs, invalid dates and unsupported inputs are rejected. Returned index
+objects are copies. This is a price-timing convention, not a claim of monthly
+inflation, and must not be mixed with an annual aggregate shortage deflator.
+
+The composite MVP has not been migrated: its engine produces floating-point
+nominal balances and accepts inflation percentages that need not be whole basis
+points. Rounding those values or narrowing accepted inputs silently would change
+its contract; a separately validated monthly nominal ledger and explicit rate
+representation are needed before integration. Existing baseline and stress paths
+remain on their identical prior conventions; no spending guard has been relaxed.
+
 ## Separate synthetic cash-only inflation illustration
 
 `cashInflationIllustration` is an independent internal illustration, not a saved
