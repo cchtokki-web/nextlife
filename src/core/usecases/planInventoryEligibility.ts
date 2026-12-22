@@ -5,24 +5,32 @@ export type InventoryBlockerCode =
   | 'unsupported_version' | 'invalid_input' | 'missing_field' | 'invalid_field'
   | 'unsupported_currency' | 'contribution_funding_unknown' | 'income_period_unknown'
   | 'income_classification_unknown' | 'tax_classification_unknown' | 'cost_basis_missing'
-  | 'transaction_semantics_unavailable';
+  | 'transaction_semantics_unavailable' | 'monthly_data_unavailable' | 'pension_timing_unknown';
 export type InventoryBlocker = Readonly<{ code: InventoryBlockerCode; path: string }>;
+export type InventoryAssumption = Readonly<{
+  path: string;
+  kind: string;
+  value: number | 'KRW' | 'USD';
+  provenance: 'caller_supplied_unverified';
+}>;
 export type InventoryEligibility = Readonly<{
   version: 'plan-inventory-v1';
   status: 'blocked';
   blockers: readonly InventoryBlocker[];
+  assumptions: readonly InventoryAssumption[];
 }>;
 
 /**
  * SimulationParams does not contain enough declarations to reconcile a transaction
  * inventory. This version deliberately has no success branch. It examines only own
- * data properties, never invokes accessors or an input iterator, and emits no amounts.
- * Blocker paths refer to source fields, not verified classifications or transactions.
+ * data properties and never invokes accessors or an input iterator. Amounts are
+ * raw source assumptions, not verified facts, ledger entries, or tax classifications.
  */
 export function assessPlanInventory(params: SimulationParams, version: string): InventoryEligibility {
   const blockers: InventoryBlocker[] = [];
+  const assumptions: InventoryAssumption[] = [];
   const add = (code: InventoryBlockerCode, path: string) => { blockers.push(Object.freeze({ code, path })); };
-  const result = (): InventoryEligibility => Object.freeze({ version: 'plan-inventory-v1', status: 'blocked', blockers: Object.freeze(blockers) });
+  const result = (): InventoryEligibility => Object.freeze({ version: 'plan-inventory-v1', status: 'blocked', blockers: Object.freeze(blockers), assumptions: Object.freeze(assumptions) });
   if (version !== 'plan-inventory-v1') {
     add('unsupported_version', 'version');
     return result();
@@ -40,10 +48,23 @@ export function assessPlanInventory(params: SimulationParams, version: string): 
       const value = read(object, key, path, optional);
       if (value === undefined) return undefined;
       if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) { add('invalid_field', path); return undefined; }
+      const kinds: Record<string, string> = {
+        'assets.quantity': 'asset_quantity', 'assets.averagePrice': 'asset_current_unit_price',
+        'assets.monthlyContribution': 'asset_monthly_contribution', 'assets.contributionAmount': 'asset_period_contribution',
+        'assets.acquisitionCostBasis': 'asset_declared_aggregate_cost_basis',
+        'privatePensions.balance': 'private_pension_balance', 'privatePensions.monthlyContribution': 'private_pension_monthly_contribution',
+        'isaAccounts.balance': 'isa_balance', 'isaAccounts.monthlyContribution': 'isa_monthly_contribution',
+        'otherIncomes.monthlyAmount': 'other_monthly_income', 'nationalPension.expectedMonthlyAmount': 'national_pension_expected_monthly_amount',
+      };
+      const kind = kinds[path.replace(/\[\d+\]/, '')];
+      if (kind) assumptions.push(Object.freeze({ path, kind, value, provenance: 'caller_supplied_unverified' }));
       return value;
     };
     const currency = (object: unknown, path: string) => {
       const value = read(object, 'currency', `${path}.currency`);
+      const kinds: Record<string, string> = { assets: 'asset_currency', privatePensions: 'private_pension_currency', isaAccounts: 'isa_currency', otherIncomes: 'other_income_currency' };
+      const kind = kinds[path.replace(/\[\d+\]/, '')];
+      if (kind && (value === 'KRW' || value === 'USD')) assumptions.push(Object.freeze({ path: `${path}.currency`, kind, value, provenance: 'caller_supplied_unverified' }));
       if (value !== undefined && value !== 'KRW') add(value === 'USD' ? 'unsupported_currency' : 'invalid_field', `${path}.currency`);
     };
     const list = (key: string, visit: (item: unknown, path: string) => void, optional = false) => {
@@ -104,13 +125,16 @@ export function assessPlanInventory(params: SimulationParams, version: string): 
     if (pension !== undefined) {
       const value = amount(pension, 'expectedMonthlyAmount', 'nationalPension.expectedMonthlyAmount');
       if (value !== undefined && value > 0) add('income_period_unknown', 'nationalPension.expectedMonthlyAmount');
+      add('pension_timing_unknown', 'nationalPension');
     }
     // There is no explicit calendar/tax alignment, source-of-funds model, or
     // reviewed tax and settlement contract in SimulationParams. Even an empty
     // plan cannot establish a complete inventory from this input type alone.
     add('transaction_semantics_unavailable', 'plan');
+    add('monthly_data_unavailable', 'plan');
   } catch {
     // Revoked/malicious proxies and failing reflection never become success.
+    assumptions.length = 0;
     add('invalid_input', 'plan');
   }
   return result();

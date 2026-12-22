@@ -3,6 +3,26 @@ import { initialParams } from '@/infrastructure/storage/defaultParams';
 import { assessPlanInventory } from '@/core/usecases/planInventoryEligibility';
 
 describe('real plan transaction inventory eligibility v1', () => {
+  it('inventories documented amounts as unverified source assumptions without authorizing calculations', () => {
+    const plan = structuredClone(initialParams);
+    plan.assets[0].quantity = 12;
+    plan.assets[0].averagePrice = 34;
+    delete (plan.assets[0] as Partial<typeof plan.assets[0]>).acquisitionCostBasis;
+    const result = assessPlanInventory(plan, 'plan-inventory-v1');
+    expect(result.status).toBe('blocked');
+    expect(result.assumptions).toEqual(expect.arrayContaining([
+      { path: 'assets[0].quantity', kind: 'asset_quantity', value: 12, provenance: 'caller_supplied_unverified' },
+      { path: 'assets[0].averagePrice', kind: 'asset_current_unit_price', value: 34, provenance: 'caller_supplied_unverified' },
+      { path: 'assets[0].currency', kind: 'asset_currency', value: plan.assets[0].currency, provenance: 'caller_supplied_unverified' },
+    ]));
+    expect(result.assumptions.some(a => a.path === 'assets[0].acquisitionCostBasis')).toBe(false);
+    expect(result.blockers).toEqual(expect.arrayContaining([
+      { code: 'monthly_data_unavailable', path: 'plan' },
+      { code: 'pension_timing_unknown', path: 'nationalPension' },
+    ]));
+    expect(Object.isFrozen(result.assumptions)).toBe(true);
+    expect(result.assumptions.every(Object.isFrozen)).toBe(true);
+  });
   it('blocks the actual default plan rather than inventing missing facts', () => {
     const before = structuredClone(initialParams);
     const result = assessPlanInventory(initialParams, 'plan-inventory-v1');
