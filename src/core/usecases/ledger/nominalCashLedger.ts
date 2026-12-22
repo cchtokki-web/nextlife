@@ -29,12 +29,15 @@ const realWon = (amount: number, index: Index): number => {
   return safe((BigInt(2) * value + n) / (BigInt(2) * n));
 };
 
-/** Validate whole-won account conservation and ordered external postings; no borrowing or transfers. */
+/** Validate whole-won conservation and ordered external postings; no borrowing or transfers.
+ * A single month cannot authenticate its indices against a schedule or adjacent months. */
 export function validateCashMonth(m: CashMonth): void {
   if (!m || !Number.isSafeInteger(m.year) || m.year < 1 || m.year > 9999 || !Number.isSafeInteger(m.month) || m.month < 1 || m.month > 12 ||
       ![m.openingCash, m.contribution, m.target, m.paid, m.shortfall, m.closingCash, m.closingRealCash].every(n => Number.isSafeInteger(n) && n >= 0) ||
       !Array.isArray(m.events) || m.events.length !== 2) fail();
-  parts(m.openingPriceIndex);
+  const [openingN, openingD] = parts(m.openingPriceIndex);
+  const [closingN, closingD] = parts(m.closingPriceIndex);
+  if (m.month < 12 && openingN * closingD !== closingN * openingD) fail();
   const [income, spending] = m.events;
   if (!income || !spending || income.category !== 'contribution' || income.from !== 'external' || income.to !== 'cash' ||
       spending.category !== 'spending' || spending.from !== 'cash' || spending.to !== 'external' ||
@@ -89,13 +92,13 @@ export function runNominalCash(policy: NominalCashPolicy, shock?: Shock) {
       shortfall = safe(BigInt(shortfall) + BigInt(entry.shortfall));
     }
     if (BigInt(cash) !== BigInt(openingCash) + BigInt(contribution) - BigInt(paid)) fail();
-    years.push({ year: policy.startYear + y, openingCash, contribution, paid, shortfall, closingCash: cash, openingPriceIndex, closingPriceIndex, closingRealCash: realWon(cash, closingPriceIndex) });
+    years.push(Object.freeze({ year: policy.startYear + y, openingCash, contribution, paid, shortfall, closingCash: cash, openingPriceIndex, closingPriceIndex, closingRealCash: realWon(cash, closingPriceIndex) }));
   }
-  return { version: 'nominal-ledger-v2' as const, currency: 'KRW' as const, policy: { ...policy }, shock: shock ? { ...shock } : null, months, years };
+  return Object.freeze({ version: 'nominal-ledger-v2' as const, currency: 'KRW' as const, policy: Object.freeze({ ...policy }), shock: shock ? Object.freeze({ ...shock }) : null, months: Object.freeze(months), years: Object.freeze(years) });
 }
 
 /** Compare the same policy; only the inflation shock differs. */
 export function compareNominalCash(policy: NominalCashPolicy, shock: Shock) {
   if (!shock) fail();
-  return { baseline: runNominalCash(policy), stress: runNominalCash(policy, shock) };
+  return Object.freeze({ baseline: runNominalCash(policy), stress: runNominalCash(policy, shock) });
 }

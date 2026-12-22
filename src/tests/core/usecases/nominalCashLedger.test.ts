@@ -78,9 +78,41 @@ describe('isolated nominal cash ledger', () => {
     expect(Object.isFrozen(result.stress.months[0])).toBe(true);
   });
 
+  it('freezes every nested report object and array without freezing the input', () => {
+    const p = { ...policy };
+    const shock = { startYear: 0, endYear: 1, increaseBasisPoints: 100 };
+    const result = compareNominalCash(p, shock);
+    const check = (value: unknown): void => {
+      if (value === null || typeof value !== 'object') return;
+      expect(Object.isFrozen(value)).toBe(true);
+      Object.values(value).forEach(check);
+    };
+    check(result);
+    expect(Reflect.deleteProperty(result.stress.months, '0')).toBe(false);
+    expect(Reflect.set(result.stress.years[0], 'paid', 0)).toBe(false);
+    expect(Object.isFrozen(p)).toBe(false);
+    expect(Object.isFrozen(shock)).toBe(false);
+  });
+
   it('accepts the final calendar year without permitting an overflow', () => {
     expect(runNominalCash({ ...policy, startYear: 9999, years: 1 }).years[0].year).toBe(9999);
     expect(() => runNominalCash({ ...policy, startYear: 9999, years: 2 })).toThrow();
+  });
+
+  it('rejects inconsistent intra-year indices but accepts equivalent rational representations', () => {
+    const m = structuredClone(runNominalCash(policy).months[0]);
+    m.closingPriceIndex = { numerator: '2', denominator: '2' };
+    expect(() => validateCashMonth(m)).not.toThrow();
+    m.closingPriceIndex = { numerator: '2', denominator: '1' };
+    m.closingRealCash = 500;
+    expect(() => validateCashMonth(m)).toThrow();
+  });
+
+  it('allows a December index change without pretending to authenticate its schedule', () => {
+    const december = structuredClone(runNominalCash(policy).months[11]);
+    december.closingPriceIndex = { numerator: '2', denominator: '1' };
+    december.closingRealCash = 500;
+    expect(() => validateCashMonth(december)).not.toThrow();
   });
 
   it('rejects journal mismatches and negative events', () => {
