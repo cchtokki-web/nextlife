@@ -70,6 +70,51 @@ describe('real plan transaction inventory eligibility v1', () => {
     ]));
   });
 
+  it('omits unsupported-currency monetary assumptions while preserving diagnostic blockers', () => {
+    const plan = structuredClone(initialParams);
+    plan.assets[0].currency = 'USD';
+    plan.assets[0].quantity = 12;
+    plan.assets[0].averagePrice = 34;
+    plan.assets[0].monthlyContribution = 50;
+    plan.privatePensions[0].currency = 'USD';
+    const result = assessPlanInventory(plan, 'plan-inventory-v1');
+    expect(result.blockers).toEqual(expect.arrayContaining([
+      { code: 'unsupported_currency', path: 'assets[0].currency' },
+      { code: 'unsupported_currency', path: 'privatePensions[0].currency' },
+      { code: 'contribution_funding_unknown', path: 'assets[0].monthlyContribution' },
+    ]));
+    expect(result.assumptions).toContainEqual({ path: 'assets[0].quantity', kind: 'asset_quantity', value: 12, provenance: 'caller_supplied_unverified' });
+    expect(result.assumptions.filter(a => ['assets[0].currency', 'assets[0].averagePrice', 'assets[0].monthlyContribution', 'privatePensions[0].currency', 'privatePensions[0].balance', 'privatePensions[0].monthlyContribution'].includes(a.path))).toEqual([]);
+  });
+
+  it('omits monetary assumptions for missing or invalid currencies', () => {
+    const plan = structuredClone(initialParams);
+    delete (plan.assets[0] as Partial<typeof plan.assets[0]>).currency;
+    plan.otherIncomes = [{ id: 'x', label: 'income', monthlyAmount: 100, currency: 'KRW' }];
+    (plan.otherIncomes[0] as { currency: string }).currency = 'EUR';
+    const result = assessPlanInventory(plan, 'plan-inventory-v1');
+    expect(result.blockers).toEqual(expect.arrayContaining([
+      { code: 'missing_field', path: 'assets[0].currency' },
+      { code: 'invalid_field', path: 'otherIncomes[0].currency' },
+      { code: 'income_classification_unknown', path: 'otherIncomes[0]' },
+    ]));
+    expect(result.assumptions.some(a => ['assets[0].averagePrice', 'otherIncomes[0].monthlyAmount'].includes(a.path))).toBe(false);
+  });
+
+  it('discards partial assumptions when a proxy reflection trap throws', () => {
+    const plan = structuredClone(initialParams);
+    let calls = 0;
+    plan.privatePensions[0] = new Proxy(plan.privatePensions[0], {
+      getOwnPropertyDescriptor() { calls++; throw new Error('trap'); },
+    });
+    const result = assessPlanInventory(plan, 'plan-inventory-v1');
+    expect(calls).toBeGreaterThan(0);
+    expect(result.assumptions).toEqual([]);
+    expect(result.blockers).toContainEqual({ code: 'invalid_input', path: 'plan' });
+    expect(Object.isFrozen(result.assumptions)).toBe(true);
+    expect(result.blockers.every(Object.isFrozen)).toBe(true);
+  });
+
   it('does not execute field or array element getters and rejects sparse arrays', () => {
     const plan = structuredClone(initialParams);
     let calls = 0;

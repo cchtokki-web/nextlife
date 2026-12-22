@@ -10,7 +10,7 @@ export type InventoryBlocker = Readonly<{ code: InventoryBlockerCode; path: stri
 export type InventoryAssumption = Readonly<{
   path: string;
   kind: string;
-  value: number | 'KRW' | 'USD';
+  value: number | 'KRW';
   provenance: 'caller_supplied_unverified';
 }>;
 export type InventoryEligibility = Readonly<{
@@ -23,8 +23,11 @@ export type InventoryEligibility = Readonly<{
 /**
  * SimulationParams does not contain enough declarations to reconcile a transaction
  * inventory. This version deliberately has no success branch. It examines only own
- * data properties and never invokes accessors or an input iterator. Amounts are
- * raw source assumptions, not verified facts, ledger entries, or tax classifications.
+ * data properties without invoking ordinary accessors or an input iterator. Proxy
+ * reflection traps can still run arbitrary code; exceptions fail closed, but this
+ * is not a sandbox. Assumptions are caller-supplied and unverified, not facts,
+ * ledger entries, or tax classifications. Unknown values are never assumed;
+ * monetary assumptions require a supported currency.
  */
 export function assessPlanInventory(params: SimulationParams, version: string): InventoryEligibility {
   const blockers: InventoryBlocker[] = [];
@@ -44,7 +47,7 @@ export function assessPlanInventory(params: SimulationParams, version: string): 
       if (descriptor.value === undefined && !optional) add('missing_field', path);
       return descriptor.value;
     };
-    const amount = (object: unknown, key: string, path: string, optional = false): number | undefined => {
+    const amount = (object: unknown, key: string, path: string, optional = false, emit = true): number | undefined => {
       const value = read(object, key, path, optional);
       if (value === undefined) return undefined;
       if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) { add('invalid_field', path); return undefined; }
@@ -57,15 +60,16 @@ export function assessPlanInventory(params: SimulationParams, version: string): 
         'otherIncomes.monthlyAmount': 'other_monthly_income', 'nationalPension.expectedMonthlyAmount': 'national_pension_expected_monthly_amount',
       };
       const kind = kinds[path.replace(/\[\d+\]/, '')];
-      if (kind) assumptions.push(Object.freeze({ path, kind, value, provenance: 'caller_supplied_unverified' }));
+      if (kind && emit) assumptions.push(Object.freeze({ path, kind, value, provenance: 'caller_supplied_unverified' }));
       return value;
     };
     const currency = (object: unknown, path: string) => {
       const value = read(object, 'currency', `${path}.currency`);
       const kinds: Record<string, string> = { assets: 'asset_currency', privatePensions: 'private_pension_currency', isaAccounts: 'isa_currency', otherIncomes: 'other_income_currency' };
       const kind = kinds[path.replace(/\[\d+\]/, '')];
-      if (kind && (value === 'KRW' || value === 'USD')) assumptions.push(Object.freeze({ path: `${path}.currency`, kind, value, provenance: 'caller_supplied_unverified' }));
+      if (kind && value === 'KRW') assumptions.push(Object.freeze({ path: `${path}.currency`, kind, value, provenance: 'caller_supplied_unverified' }));
       if (value !== undefined && value !== 'KRW') add(value === 'USD' ? 'unsupported_currency' : 'invalid_field', `${path}.currency`);
+      return value === 'KRW';
     };
     const list = (key: string, visit: (item: unknown, path: string) => void, optional = false) => {
       const value = read(params, key, key, optional);
@@ -79,43 +83,43 @@ export function assessPlanInventory(params: SimulationParams, version: string): 
         if (item !== undefined) visit(item, path);
       }
     };
-    const contribution = (item: unknown, path: string) => {
-      const value = amount(item, 'monthlyContribution', `${path}.monthlyContribution`);
+    const contribution = (item: unknown, path: string, supported: boolean) => {
+      const value = amount(item, 'monthlyContribution', `${path}.monthlyContribution`, false, supported);
       if (value !== undefined && value > 0) add('contribution_funding_unknown', `${path}.monthlyContribution`);
     };
     list('assets', (item, path) => {
-      currency(item, path);
+      const supported = currency(item, path);
       amount(item, 'quantity', `${path}.quantity`);
-      amount(item, 'averagePrice', `${path}.averagePrice`);
-      contribution(item, path);
-      const alternate = amount(item, 'contributionAmount', `${path}.contributionAmount`, true);
+      amount(item, 'averagePrice', `${path}.averagePrice`, false, supported);
+      contribution(item, path, supported);
+      const alternate = amount(item, 'contributionAmount', `${path}.contributionAmount`, true, supported);
       const period = read(item, 'contributionPeriod', `${path}.contributionPeriod`, true);
       if (period !== undefined && period !== 'daily' && period !== 'weekly' && period !== 'monthly') add('invalid_field', `${path}.contributionPeriod`);
       if (alternate !== undefined && alternate > 0) {
         add('contribution_funding_unknown', `${path}.contributionAmount`);
         if (period === undefined) add('missing_field', `${path}.contributionPeriod`);
       }
-      const basis = amount(item, 'acquisitionCostBasis', `${path}.acquisitionCostBasis`, true);
+      const basis = amount(item, 'acquisitionCostBasis', `${path}.acquisitionCostBasis`, true, supported);
       if (basis === undefined) add('cost_basis_missing', `${path}.acquisitionCostBasis`);
       // Market/ticker/currency do not establish fund-level tax treatment.
       add('tax_classification_unknown', path);
     });
     list('privatePensions', (item, path) => {
-      currency(item, path);
-      amount(item, 'balance', `${path}.balance`);
-      contribution(item, path);
+      const supported = currency(item, path);
+      amount(item, 'balance', `${path}.balance`, false, supported);
+      contribution(item, path, supported);
       // A private pension draw is an internal asset transfer, not external income.
       add('transaction_semantics_unavailable', path);
     });
     list('isaAccounts', (item, path) => {
-      currency(item, path);
-      amount(item, 'balance', `${path}.balance`);
-      contribution(item, path);
+      const supported = currency(item, path);
+      amount(item, 'balance', `${path}.balance`, false, supported);
+      contribution(item, path, supported);
       add('transaction_semantics_unavailable', path);
     }, true);
     list('otherIncomes', (item, path) => {
-      currency(item, path);
-      const value = amount(item, 'monthlyAmount', `${path}.monthlyAmount`);
+      const supported = currency(item, path);
+      const value = amount(item, 'monthlyAmount', `${path}.monthlyAmount`, false, supported);
       if (value !== undefined && value > 0) {
         add('income_classification_unknown', path);
         add('income_period_unknown', `${path}.monthlyAmount`);
