@@ -15,7 +15,7 @@ import {
 import { getRetirementGrade, RetirementGrade } from '../entities/retirementGrade';
 import { roundToWon } from '../entities/money';
 import { computeLifetimeUtility, inflationFactorForYear } from './utility/UtilityEngine';
-import { priceLevelAtAge, type EconomicStressWindow } from './scenario/economicStressWindow';
+import type { EconomicStressWindow } from './scenario/economicStressWindow';
 import { computeAnnualHealthcareCostBreakdown } from './healthcare/healthcareCosts';
 import { assessHealthInsuranceDependent } from './healthcare/healthInsuranceDependentAssessment';
 import { spendingMultiplierForAge } from './spending/spendingCurve';
@@ -456,14 +456,9 @@ export class LegacySimulationEngine implements SimulationEngineContract {
     activePensions: readonly ActivePension[],
     activeIsas: readonly ActiveIsa[],
     shockAnnualPercentPoints: number,
-    totalReturnCap?: number,
-    realInflationIncrease: number = 0,
   ): void {
     const shock = shockAnnualPercentPoints / 100;
-    const adjustmentFor = (account: { totalReturn: number; shockBeta: number }) =>
-      shock * account.shockBeta
-      + (totalReturnCap === undefined ? 0 : Math.min(0, totalReturnCap - account.totalReturn) / 100)
-      - realInflationIncrease / 100;
+    const adjustmentFor = (account: { shockBeta: number }) => shock * account.shockBeta;
 
     // **계좌마다 배율이 다르다.** 예전에는 사적연금만 상수 배율(4/7)을 받고 나머지는
     // 1.0이었다. 그 상수는 연금 계좌에 무엇이 들어 있든 언제나 43%를 깎아, 총수익률
@@ -831,6 +826,11 @@ export class LegacySimulationEngine implements SimulationEngineContract {
     simulationStartYear: number = new Date().getFullYear(),
     economicStress?: EconomicStressWindow,
   ): StrategySimulationResult {
+    // Stress calculations are not supported by the production simulation engine.
+    // Reject before inspecting the plan, including for nominal and malformed inputs.
+    if (economicStress !== undefined) {
+      throw new InvalidSimulationInputError('Economic stress is unsupported');
+    }
     if (!params || !params.userProfile) {
       return {
         yearlyResults: [], depletionAge: null, endingAssets: 0,
@@ -855,12 +855,6 @@ export class LegacySimulationEngine implements SimulationEngineContract {
       exchangeScenario = 'base', displayCurrency = 'KRW', taxSettings, spendingStrategy,
       withdrawalPlan
     } = params;
-
-    // The legacy real-mode approximation is not equivalent to nominal deflation.
-    // Never expose it as an exact economic-stress result; non-stress runs are unchanged.
-    if (economicStress !== undefined && inflationMode === 'real') {
-      throw new InvalidSimulationInputError('Real-mode economic stress is unsupported');
-    }
 
     // 세법 프로필 + 사용자 설정을 한 번만 확정해 전 계산 경로가 같은 것을 본다.
     // params.taxLawVersion이 계산에 실제로 도달하는 유일한 지점이다(taxContext.ts 주석 참고).
@@ -1004,17 +998,10 @@ export class LegacySimulationEngine implements SimulationEngineContract {
       const currentAge = startAge + y;
       const currentYear = simulationStartYear + y;
       const isRetired = currentAge >= userProfile.retirementAge;
-      const stressApplies = economicStress && currentAge >= economicStress.startAge && currentAge <= economicStress.endAge;
-      const realInflationIncrease = stressApplies && inflationMode === 'real' ? economicStress.inflationIncrease : 0;
-      if (returnPath !== undefined || economicStress !== undefined) {
-        this.applyReturnShock(activeAssets, activePensions, activeIsas, returnPath?.[y] ?? 0,
-          stressApplies ? economicStress.totalReturnCap : undefined, realInflationIncrease);
+      if (returnPath !== undefined) {
+        this.applyReturnShock(activeAssets, activePensions, activeIsas, returnPath[y] ?? 0);
       }
-      const yearCashYieldRateMonthly = realInflationIncrease === 0 ? cashYieldRateMonthly
-        : toMonthlyCompoundRate(cashYieldAnnual - realInflationIncrease / 100);
-      const nominalFactor = economicStress && inflationMode === 'nominal'
-        ? priceLevelAtAge(inflationRate, startAge, currentAge, economicStress)
-        : inflationFactorForYear(params, currentAge);
+      const nominalFactor = inflationFactorForYear(params, currentAge);
 
       let annualDividendIncome = 0;
       let annualNationalPensionIncome = 0;
@@ -1105,7 +1092,6 @@ export class LegacySimulationEngine implements SimulationEngineContract {
         yearsSinceRetirement: currentAge - userProfile.retirementAge,
         inflationMode,
         inflationRate: infRateAnnual * 100,
-        economicStress,
       });
       const annualHealthcareCost = healthcareCost.total;
       const monthlyHealthcareCost = annualHealthcareCost / 12;
@@ -1179,7 +1165,7 @@ export class LegacySimulationEngine implements SimulationEngineContract {
         //
         // 다음 달치 잉여가 들어오기 **전에** 굴린다 — 이번 달에 막 생긴 현금에 이달치 이자를
         // 주면 하루도 두지 않은 돈에 한 달치가 붙는다.
-        const cashReturn = cashBucketDisplay * yearCashYieldRateMonthly;
+        const cashReturn = cashBucketDisplay * cashYieldRateMonthly;
         cashBucketDisplay += cashReturn;
         annualInvestmentReturn += cashReturn;
 
