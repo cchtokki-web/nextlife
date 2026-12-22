@@ -36,7 +36,11 @@ export async function PUT(
     }
 
     const body = await req.json();
-    const { name, data, isDefault, analyzed, analyzedParamsHash } = body;
+    const { name, data, isDefault, analyzed, analyzedParamsHash, migrationExpectedData } = body;
+    const conditionalMigration = Object.prototype.hasOwnProperty.call(body, 'migrationExpectedData');
+    if (conditionalMigration && (typeof migrationExpectedData !== 'string' || !isEncryptedPayload(data))) {
+      return NextResponse.json({ error: 'Invalid migration precondition' }, { status: 400 });
+    }
 
     // 잠긴 계정에 평문을 쓰려는 요청은 거부한다. 클라이언트도 막지만, 클라이언트만 막으면
     // 배포 전 번들이 열려 있는 탭·아직 새로고침하지 않은 다른 기기·세션 쿠키를 가진 요청이
@@ -87,6 +91,25 @@ export async function PUT(
       updateData.analyzedParamsHash = analyzedParamsHash;
     }
 
+    if (conditionalMigration) {
+      const serialized = JSON.stringify(data);
+      const updated = await prisma.$transaction(async tx => {
+        const result = await tx.scenario.updateMany({
+          where: { id, userId: user.id, data: migrationExpectedData },
+          data: updateData,
+        });
+        if (result.count === 0) return null;
+        const scenario = await tx.scenario.findUniqueOrThrow({ where: { id } });
+        if (scenario.isDefault) {
+          await tx.user.update({ where: { id: user.id }, data: { simulationData: serialized } });
+        }
+        return scenario;
+      });
+      if (!updated) return NextResponse.json({ error: 'Scenario changed; reload required' }, { status: 409 });
+      await markE2eeEnabled(user.id);
+      return NextResponse.json({ data: { ...updated, data: JSON.parse(updated.data) } }, { status: 200 });
+    }
+
     const updatedScenario = await prisma.scenario.update({
       where: { id },
       data: updateData,
@@ -108,8 +131,9 @@ export async function PUT(
       { data: { ...updatedScenario, data: JSON.parse(updatedScenario.data) } },
       { status: 200 }
     );
-  } catch (error) {
-    console.error('Error updating scenario:', error);
+  } catch {
+    // Prisma errors can contain request data, including the plaintext precondition.
+    console.error('Error updating scenario');
     return NextResponse.json({ error: 'Failed to update scenario' }, { status: 500 });
   }
 }

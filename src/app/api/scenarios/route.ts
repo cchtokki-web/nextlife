@@ -77,6 +77,8 @@ export async function GET(_req: Request) {
       name: s.name,
       isDefault: s.isDefault,
       data: JSON.parse(s.data),
+      // Preserve the exact database bytes for a conditional plaintext migration.
+      ...(!isEncryptedPayload(JSON.parse(s.data)) ? { migrationExpectedData: s.data } : {}),
       // 결과 화면을 다시 세울지 판단하는 값. 결과 자체는 오지 않는다 — 클라이언트가 위 data로
       // 같은 계산을 다시 돌린다(Scenario.analyzedAt의 스키마 주석 참조).
       analyzedAt: s.analyzedAt,

@@ -21,7 +21,7 @@ import { refreshAgeFromBirthYear } from '../../../core/usecases/investmentTracki
 // GET /api/scenarios 응답. data의 각 항목은 평문(SimulationParams)일 수도, E2EE로 암호화된
 // 형태일 수도 있어 소비처가 복호화를 시도하며 좁힌다.
 interface ScenarioListResponse {
-  data?: Array<Omit<ScenarioModel, 'data'> & { data: unknown }>;
+  data?: Array<Omit<ScenarioModel, 'data'> & { data: unknown; migrationExpectedData?: string }>;
   // 이 계정이 보안키로 잠겨 있는지. payload 모양과 독립적인 서버 기록이라, 평문 행이 섞여
   // 있어도 키 요구가 사라지지 않는다.
   e2eeEnabled?: boolean;
@@ -391,6 +391,8 @@ export function useScenarios() {
   const isSaving = saveStatus === 'saving';
   const [lastSaved, setLastSaved] = useState<Date | null>(null);
   const saveQueueRef = useRef<Record<string, Promise<void>>>({});
+  // A conflict requires a fresh load; no queued or later write may bypass it.
+  const migrationConflictsRef = useRef(new Set<string>());
   const latestScenariosRef = useRef(scenarios);
   useLayoutEffect(() => { latestScenariosRef.current = scenarios; }, [scenarios]);
   const enqueueSave = (id: string, run: () => Promise<void>) => {
@@ -841,7 +843,7 @@ export function useScenarios() {
             const decryptedList = [];
             let hasDecryptionFailure = false;
             // 서버에 평문으로 남아 있던 시나리오. 아래에서 즉시 암호화해 되돌린다.
-            const plaintextIds: string[] = [];
+            const plaintextIds: Array<{ id: string; expected: string | undefined }> = [];
             for (const s of list) {
               const displayName = s.isDefault ? '기본 시나리오' : s.name;
               if (isEncryptedPayload(s.data)) {
@@ -868,7 +870,7 @@ export function useScenarios() {
                 const migrated = convertToRepresentativeAssets(migrateParams(s.data, etfTickers));
                 decryptedList.push({ ...s, name: displayName, data: migrated, analyzedAt: s.analyzedAt ?? null, analyzedParamsHash: s.analyzedParamsHash ?? null });
                 lastSavedParamsRef.current[s.id] = JSON.stringify(migrated);
-                plaintextIds.push(s.id);
+                plaintextIds.push({ id: s.id, expected: s.migrationExpectedData });
               }
             }
             setScenarios(decryptedList);
@@ -891,20 +893,27 @@ export function useScenarios() {
             if (hasDecryptionFailure) return;
 
             // Queue every migration before yielding so newer writes cannot overtake it.
-            for (const id of plaintextIds) {
+            for (const { id, expected } of plaintextIds) {
               const target = decryptedList.find(s => s.id === id);
               if (!target) continue;
               void enqueueSave(id, async () => {
                 try {
+                  if (typeof expected !== 'string') {
+                    migrationConflictsRef.current.add(id);
+                    throw new Error('Migration precondition unavailable; reload required');
+                  }
                   const encrypted = await encryptData(target.data, activeKey, userId);
                   const res = await fetch(`/api/scenarios/${id}`, {
                     method: 'PUT',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ data: encrypted }),
+                    body: JSON.stringify({ data: encrypted, migrationExpectedData: expected }),
                   });
+                  if (res.status === 409) migrationConflictsRef.current.add(id);
                   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-                } catch (err) {
-                  console.error('Failed to re-encrypt plaintext scenario', id, err);
+                } catch {
+                  console.error('Failed to re-encrypt plaintext scenario', id);
+                  // A failed or ambiguous request cannot safely precede an unconditional write.
+                  migrationConflictsRef.current.add(id);
                   // Keep this scenario dirty so the unload guard and retry path remain active.
                   delete lastSavedParamsRef.current[id];
                   setSaveStatus('error');
@@ -965,6 +974,8 @@ export function useScenarios() {
           return;
         }
 
+        if (migrationConflictsRef.current.has(activeScenario.id)) return;
+
         if (status === 'authenticated' && !activeScenarioId.startsWith('local-')) {
           const userId = session?.user?.id;
           // 키가 없으면 저장하지 않는다. 예전에는 조용히 평문으로 올렸는데, 그 한 번의 저장이
@@ -982,6 +993,10 @@ export function useScenarios() {
             if (currentDataStr === lastSavedParamsRef.current[activeScenarioId] && !saveQueueRef.current[activeScenarioId]) return;
             const run = async () => {
             try {
+              if (migrationConflictsRef.current.has(activeScenarioId)) {
+                setSaveStatus('error');
+                return;
+              }
               const payloadToSave: EncryptedData = await encryptData(activeScenario.data, localKey, userId);
               const res = await fetch(`/api/scenarios/${activeScenarioId}`, {
                 method: 'PUT',
@@ -1188,6 +1203,7 @@ export function useScenarios() {
       let saved = false;
       await enqueueSave(id, async () => {
       try {
+        if (migrationConflictsRef.current.has(id)) throw new Error('Scenario changed; reload required');
         const payloadToSave: EncryptedData = await encryptData(newData, localKey, userId);
         const res = await fetch(`/api/scenarios/${id}`, {
           method: 'PUT',
@@ -1204,7 +1220,9 @@ export function useScenarios() {
       } catch (err) {
         console.error('Failed to save imported scenario data:', err);
         setSaveStatus('error');
-        alert('가져온 시나리오를 저장하지 못했습니다. 화면의 내용은 아직 서버에 반영되지 않았습니다. 잠시 후 다시 시도해 주세요.');
+        alert(migrationConflictsRef.current.has(id)
+          ? '서버 데이터가 변경되었거나 이전을 확인하지 못했습니다. 현재 편집 내용은 저장되지 않았습니다. 내용을 별도로 보관한 후 새로고침해 확인해 주세요.'
+          : '가져온 시나리오를 저장하지 못했습니다. 화면의 내용은 아직 서버에 반영되지 않았습니다. 잠시 후 다시 시도해 주세요.');
       }
       });
       return saved;
