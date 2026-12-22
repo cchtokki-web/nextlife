@@ -74,6 +74,12 @@ describe('RetirementInputFlow', () => {
     expect(screen.getByRole('button', { name: '분석 시작' })).toBeEnabled();
   });
 
+  test('기본 정보는 좁은 화면에서 세로로, 넓은 화면에서 두 열로 배치한다', () => {
+    render(<RetirementInputFlow params={initialParams} onChangeParams={vi.fn()} onStartAnalysis={vi.fn()} />);
+    const fields = screen.getByLabelText('출생연도').closest('.grid');
+    expect(fields).toHaveClass('grid-cols-1', 'sm:grid-cols-2');
+    expect(fields).toContainElement(screen.getByLabelText('기대수명'));
+  });
   test('출생연도로 내부 나이를 계산하고 현재 나이 입력은 표시하지 않는다', () => {
     function Harness() {
       const [params, setParams] = useState(initialParams);

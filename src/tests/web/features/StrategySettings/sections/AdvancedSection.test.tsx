@@ -172,17 +172,17 @@ describe('AdvancedSection', () => {
   describe('사적연금 저율과세 한도 스텝 버튼', () => {
     const currentLimit = resolveTaxSettings(initialParams.taxSettings).privatePensionLimit;
 
-    const stepperFor = (label: string, name: 'Increase value' | 'Decrease value') => {
+    const stepperFor = (label: string, name: '증가' | '감소') => {
       const input = screen.getByLabelText(label);
       const buttons = input.closest('div')?.parentElement
-        ?.querySelectorAll<HTMLButtonElement>(`button[aria-label="${name}"]`);
+        ?.querySelectorAll<HTMLButtonElement>(`button[aria-label="${label} ${name}"]`);
       return buttons?.[0];
     };
 
     test('▲ 버튼이 한도를 100만원 올린다', () => {
       const onChangeParams = renderSection();
 
-      fireEvent.click(stepperFor('사적연금 저율과세 한도', 'Increase value')!);
+      fireEvent.click(stepperFor('사적연금 저율과세 한도', '증가')!);
 
       expect(onChangeParams).toHaveBeenCalledWith(expect.objectContaining({
         taxSettings: expect.objectContaining({ privatePensionLimit: currentLimit + 1000000 }),
@@ -202,7 +202,7 @@ describe('AdvancedSection', () => {
         />
       );
 
-      fireEvent.click(stepperFor('사적연금 저율과세 한도', 'Decrease value')!);
+      fireEvent.click(stepperFor('사적연금 저율과세 한도', '감소')!);
 
       expect(onChangeParams).toHaveBeenCalledWith(expect.objectContaining({
         taxSettings: expect.objectContaining({ privatePensionLimit: 0 }),

@@ -204,7 +204,7 @@ export function RetirementInputFlow({
               분석 기간을 정하는 기본 정보만 입력해 주세요. 은퇴 나이는 목표 단계에서 정합니다.
             </p>
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <BirthYearField params={params} onChangeParams={onChangeParams} />
             <AgeField
               label="기대수명" suffixText="세" max={EXPECTANCY_MAX}

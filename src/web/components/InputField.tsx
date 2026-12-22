@@ -193,7 +193,7 @@ export const InputField = React.forwardRef<HTMLInputElement, InputFieldProps>(({
               type="button"
               onClick={handleStepUp}
               className={styles.stepperButton}
-              aria-label="Increase value"
+              aria-label={`${label || props['aria-label'] || '값'} 증가`}
             >
               <ChevronUp size={14} />
             </button>
@@ -201,7 +201,7 @@ export const InputField = React.forwardRef<HTMLInputElement, InputFieldProps>(({
               type="button"
               onClick={handleStepDown}
               className={styles.stepperButton}
-              aria-label="Decrease value"
+              aria-label={`${label || props['aria-label'] || '값'} 감소`}
             >
               <ChevronDown size={14} />
             </button>

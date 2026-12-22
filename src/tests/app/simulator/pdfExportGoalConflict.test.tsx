@@ -60,6 +60,15 @@ const conflictingPlan = {
 } as unknown as SimulationParams;
 
 describe('PDF 내보내기의 목표 충돌 배선', () => {
+  test('최신 분석이 없으면 다운로드 불가 이유를 상태로 설명한다', async () => {
+    localStorage.clear();
+    render(<ThemeProvider><Home /></ThemeProvider>);
+    const download = await screen.findByRole('button', { name: '결과 다운로드' });
+    expect(download).toBeDisabled();
+    expect(download).toHaveAccessibleDescription('현재 설정을 분석한 뒤 결과를 다운로드할 수 있습니다.');
+    expect(screen.getByRole('status', { name: '다운로드 상태' })).toHaveTextContent('현재 설정을 분석한 뒤');
+  });
+
   test('충돌 고지는 실리되, 평가 엔진을 통째로 다시 돌리지는 않는다', async () => {
     const fullEvaluation = vi.spyOn(LegacyEvaluationEngine.prototype, 'evaluate');
     const goalEvaluation = vi.spyOn(DefaultGoalEvaluationEngine.prototype, 'evaluate');
@@ -77,8 +86,15 @@ describe('PDF 내보내기의 목표 충돌 배선', () => {
     fullEvaluation.mockClear();
     goalEvaluation.mockClear();
 
+    let finishPdf!: () => void;
+    vi.mocked(generateReportPdf).mockImplementationOnce(() => new Promise<void>((resolve) => { finishPdf = resolve; }));
     fireEvent.click(download);
     await waitFor(() => expect(generateReportPdf).toHaveBeenCalled());
+    expect(download).toBeDisabled();
+    expect(download).toHaveAccessibleDescription('보고서를 생성하고 있습니다.');
+    expect(screen.getByRole('status', { name: '다운로드 상태' })).toHaveTextContent('보고서를 생성하고 있습니다.');
+    finishPdf();
+    await waitFor(() => expect(download).not.toBeDisabled());
 
     // 충돌 판정은 내보내기 경로에서 «한 번» 선다. 예전에는 그 한 번이 전체 평가 안에 들어
     // 있어, 리포트가 쓰지 않는 계산 열한 가지를 함께 끌고 왔다.
@@ -89,6 +105,10 @@ describe('PDF 내보내기의 목표 충돌 배선', () => {
     // 고지의 «문장»은 describeGoalConflict가, 자리는 buildReportHtml이 소유한다. 여기서
     // 확인하는 것은 판정이 리포트까지 도달했다는 사실 하나다.
     expect(pagesHtml).toContain('동시에 달성하기 어려운 목표가 있습니다');
+
+    fireEvent.change(screen.getByLabelText('기대수명'), { target: { value: '90' } });
+    await waitFor(() => expect(download).toBeDisabled());
+    expect(download).toHaveAccessibleDescription('현재 설정을 분석한 뒤 결과를 다운로드할 수 있습니다.');
   });
 });
 
