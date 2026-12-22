@@ -23,7 +23,32 @@ describe('isolated nominal cash ledger', () => {
     }
     expect(r.years[0].paid).toBeCloseTo(1200, 7);
     expect(r.years[1].paid).toBeCloseTo(1320, 7);
-    expect(r.years[1].closingRealCash).toBeCloseTo(88000 / 121, 7);
+    expect(r.years[1].closingRealCash).toBe(727); // half-up(88000/121)
+    expect(r.years[1].closingPriceIndex).toEqual({ numerator: '121000000', denominator: '100000000' });
+  });
+
+  it('rounds exact rational values half-up and conserves every whole-won posting', () => {
+    const p = { ...policy, years: 8, openingCash: 100_000, monthlyContribution: 3, monthlySpending: 5, annualInflationBasisPoints: 1000 };
+    const r = runNominalCash(p);
+    const round = (n: bigint, d: bigint) => Number((n + d / BigInt(2)) / d);
+    let cash = p.openingCash;
+    for (let y = 0; y < p.years; y++) {
+      const n = BigInt(11) ** BigInt(y), d = BigInt(10) ** BigInt(y);
+      for (let month = 1; month <= 12; month++) {
+        const m = r.months[y * 12 + month - 1];
+        const target = round(BigInt(5) * n, d);
+        const paid = Math.min(target, cash + 3);
+        cash += 3 - paid;
+        const closeN = month === 12 ? n * BigInt(11) : n;
+        const closeD = month === 12 ? d * BigInt(10) : d;
+        expect([m.target, m.paid, m.shortfall, m.closingCash, m.closingRealCash]).toEqual([target, paid, target - paid, cash, round(BigInt(cash) * closeD, closeN)]);
+        expect(BigInt(m.openingCash) + BigInt(m.contribution) - BigInt(m.paid)).toBe(BigInt(m.closingCash));
+      }
+    }
+  });
+
+  it('rejects derived amounts outside safe integer range', () => {
+    expect(() => runNominalCash({ ...policy, years: 121, monthlySpending: 1_000_000_000_000, annualInflationBasisPoints: 2000 })).toThrow();
   });
 
   it('records depletion and unpaid target, not imaginary expense', () => {
@@ -42,7 +67,7 @@ describe('isolated nominal cash ledger', () => {
     expect(c.stress.months[12].target).toBe(100);
     expect(c.stress.months[24].target).toBeCloseTo(110, 7);
     expect(c.stress.months[36].target).toBeCloseTo(121, 7);
-    expect(c.stress.years[3].closingPriceIndex).toBeCloseTo(1.21, 10);
+    expect(c.stress.years[3].closingPriceIndex).toEqual({ numerator: '12100000000000000', denominator: '10000000000000000' });
   });
 
   it('emits immutable journals and supports the documented maximum horizon and zero shock', () => {
@@ -51,6 +76,19 @@ describe('isolated nominal cash ledger', () => {
     expect(result.stress.years[120].closingCash).toBe(result.baseline.years[120].closingCash);
     expect(Object.isFrozen(result.stress.months[0].events[0])).toBe(true);
     expect(Object.isFrozen(result.stress.months[0])).toBe(true);
+  });
+
+  it('accepts the final calendar year without permitting an overflow', () => {
+    expect(runNominalCash({ ...policy, startYear: 9999, years: 1 }).years[0].year).toBe(9999);
+    expect(() => runNominalCash({ ...policy, startYear: 9999, years: 2 })).toThrow();
+  });
+
+  it('rejects journal mismatches and negative events', () => {
+    const m = structuredClone(runNominalCash({ ...policy, years: 1, openingCash: 1_000_000_000_000 }).months[0]);
+    m.events[1].amount = m.paid + 0.00000000001;
+    expect(() => validateCashMonth(m)).toThrow();
+    m.events[1].amount = -1;
+    expect(() => validateCashMonth(m)).toThrow();
   });
 
   it('rejects mutated journals and invalid or unsupported values', () => {
