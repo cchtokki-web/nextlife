@@ -1,13 +1,29 @@
-# Composite stress — isolated draft, not release-ready
+# Composite stress — isolated MVP, not release-ready
 
-This branch contains interrupted stage 4 work. Do not merge or expose it to users.
-The existing single-factor sensitivity must remain unchanged and the original plan must not be mutated.
+`computeCompositeStress` is an internal-only comparison; it is not connected to UI,
+PDF, persisted scenarios, or production flows. It is not a forecast. Do not expose
+it without broader validation, assumption-source and duration disclosure, and UI tests.
 
-## Known blockers
+The deliberately narrow input whitelist accepts only nominal KRW display, one
+explicit KR_ETF general asset with nonnegative quantity/price, no dividends or
+contributions, zero national pension, and no private pensions, ISA or other
+income. Spending is a fixed real target. Healthcare, floors, custom tax/insurance
+settings, withdrawal policies and all other optional inputs are rejected, even if
+they might be harmless. The input is never modified. Unsupported inputs throw.
+The engine's KR_ETF treatment and absence of income imply no tax or insurance in
+this subset. The scenario is a three-year window beginning at retirement, with a
+-10% nominal return cap and inflation elevated by 3 percentage points; it is an
+illustrative assumption, not a prediction.
 
-- `computeCompositeStress` has not been implemented; its test cannot resolve the import. No UI comparison, assumption source, duration or non-prediction disclosure exists yet.
-- The stressed real-return calculation subtracts inflation percentage points instead of deflating the nominal growth factor. The independent no-flow test demonstrates the difference: ₩1 billion at -10% nominal and 5% inflation ends at ₩857,142,857.14 real, not ₩850 million. The baseline engine also uses an additive real-rate approximation; resolving compatibility and nominal/real consistency requires an explicit design and comprehensive tests, not an isolated patch.
-- Healthcare, dividends, cash, taxes, contributions, multiple account types, stress boundaries, inflation timing and comparison of shortages remain insufficiently verified independently. Existing tests do not establish financial correctness.
-- No complete regression suite, production build, or UI testing has been run for this draft.
+Both paths run the nominal engine. Closing assets are deflated by the closing
+price level and yearly shortage by the opening price level. Stress years are
+inclusive, and price increases accumulate permanently. Monthly shortages retain
+the engine's per-month won rounding. Single-factor sensitivity and the legacy
+engine's real mode are unchanged.
 
-Focused tests intentionally remain failing to preserve evidence and guide further work.
+Known blocker: direct stressed real-mode engine calculations still use an additive
+real-return approximation, not exact nominal deflation. The focused legacy
+`SimulationEngine.economicStress.test.ts` deliberately exposes this discrepancy
+and still fails; this MVP rejects real-mode input rather than hiding it. Wider
+accounting, flows, tax, insurance, healthcare and UI remain unverified and
+unsupported. The existing plan must not be silently converted or rewritten.
