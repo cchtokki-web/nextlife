@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useId, useRef } from 'react';
 import { ArrowDown, ArrowUp, Check, Target } from 'lucide-react';
 import {
   MAX_RETIREMENT_GOALS,
@@ -47,6 +47,7 @@ interface RetirementGoalSelectorProps {
 export function RetirementGoalSelector({
   goals, displayCurrency, retirementAge, targetMonthlySpending, targetBequest, focusGoal, onChange,
 }: RetirementGoalSelectorProps) {
+  const selectorId = useId();
   const selected = normalizeRetirementGoals(goals);
   const selectedTypes = new Set(selected.map((goal) => goal.type));
   const atLimit = selected.length >= MAX_RETIREMENT_GOALS;
@@ -193,11 +194,16 @@ export function RetirementGoalSelector({
         {RETIREMENT_GOAL_CATALOG.map((definition) => {
           const isSelected = selectedTypes.has(definition.type);
           const disabled = !isSelected && atLimit;
+          const isUnscored = !isQuantitativelyJudgedGoal(definition.type)
+            && !hasGoalScoreFormula(definition.type);
+          const optionId = `${selectorId}-${definition.type}`;
           return (
             <button
               key={definition.type}
               type="button"
               aria-pressed={isSelected}
+              aria-labelledby={isUnscored ? `${optionId}-label` : undefined}
+              aria-describedby={isUnscored ? `${optionId}-description ${optionId}-assessment` : undefined}
               disabled={disabled}
               onClick={() => toggleGoal(definition.type)}
               className={`min-h-24 rounded-xl border p-3 text-left transition ${
@@ -207,16 +213,23 @@ export function RetirementGoalSelector({
               } disabled:cursor-not-allowed disabled:opacity-40`}
             >
               <span className="flex items-start justify-between gap-2">
-                <span className="text-sm font-bold break-keep text-foreground">{definition.label}</span>
+                <span id={isUnscored ? `${optionId}-label` : undefined} className="text-sm font-bold break-keep text-foreground">
+                  {definition.label}
+                </span>
                 <span className={`flex size-5 shrink-0 items-center justify-center rounded-full border ${
                   isSelected ? 'border-primary bg-primary text-white' : 'border-card-border'
                 }`} aria-hidden="true">
                   {isSelected && <Check size={13} />}
                 </span>
               </span>
-              <span className="mt-1.5 block text-xs leading-relaxed break-keep text-foreground-muted">
+              <span id={isUnscored ? `${optionId}-description` : undefined} className="mt-1.5 block text-xs leading-relaxed break-keep text-foreground-muted">
                 {definition.description}
               </span>
+              {isUnscored && (
+                <span id={`${optionId}-assessment`} className="mt-1.5 block text-xs font-semibold leading-relaxed break-keep text-foreground">
+                  선택해도 점수와 정량 판정에 반영되지 않아요.
+                </span>
+              )}
             </button>
           );
         })}

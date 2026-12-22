@@ -56,6 +56,18 @@ describe('RetirementGoalSelector', () => {
     }
   });
 
+  test('주거 안정을 고르기 전에 점수와 정량 판정에 반영되지 않음을 안내한다', () => {
+    render(<SelectorHarness />);
+
+    const housing = screen.getByRole('button', { name: /주거 안정/, pressed: false });
+    const note = '선택해도 점수와 정량 판정에 반영되지 않아요.';
+    expect(within(housing).getByText(note)).toBeVisible();
+    expect(housing).toHaveAccessibleDescription(expect.stringContaining(note));
+    expect(housing).toHaveAccessibleName('주거 안정');
+    expect(screen.getByRole('button', { name: /세금 최소화/, pressed: false }))
+      .not.toHaveTextContent(note);
+  });
+
   test('5개를 선택하면 나머지 목표 선택을 비활성화한다', () => {
     render(<SelectorHarness />);
 
