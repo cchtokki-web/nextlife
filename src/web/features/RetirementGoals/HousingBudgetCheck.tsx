@@ -51,7 +51,7 @@ export function HousingBudgetCheck({ currency, startAge, endAge }: { currency: S
         현재 나이부터 기대수명까지 매년 월 주거비 × 12에 해당 나이의 일회성 지출만 더합니다. 현재 연도의 남은 기간은 고려하지 않습니다.
         이 표는 주거비만 표시하며 생활비 전체가 아닙니다. 물가 변화, 대출, 세금, 보증금 반환과 투자수익은 계산하지 않습니다.
         보증금을 입력하면 반환 가능한 자산이 아닌 해당 연도 지출로만 표시됩니다.
-        입력은 임시 상태로, 이 단계를 벗어나거나 목표·통화를 바꾸면 지워집니다.
+        입력은 임시 상태로, 이 단계를 벗어나거나 주거 목표를 제거하거나 통화를 바꾸면 지워집니다.
       </p>
       {projection.status === 'projected' ? (
         <div className="max-h-72 overflow-auto">

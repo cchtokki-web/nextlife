@@ -13,7 +13,7 @@ export function projectHousingBudget({ startAge, endAge, monthlyCost, eventAmoun
       !Number.isSafeInteger(monthlyCost * 12) || !Number.isSafeInteger(monthlyCost * 12 + eventAmount))
     return { status: 'invalid-amount' } as const;
   if (eventAmount > 0 && eventAge === undefined) return { status: 'missing-age' } as const;
-  if (eventAmount > 0 && (!Number.isInteger(eventAge) || eventAge! < startAge || eventAge! > endAge))
+  if (eventAge !== undefined && (!Number.isInteger(eventAge) || eventAge < startAge || eventAge > endAge))
     return { status: 'invalid-age' } as const;
   const rows = Array.from({ length: endAge - startAge + 1 }, (_, i) => {
     const age = startAge + i;

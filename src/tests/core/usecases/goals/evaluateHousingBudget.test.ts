@@ -30,6 +30,10 @@ describe('annual housing-only budget', () => {
     expect(housing.projectHousingBudget({ ...input, eventAge })).toEqual({ status: 'invalid-age' });
   });
 
+  test.each([64, 68, 65.5, NaN])('rejects a supplied invalid age %s even with a zero event', (eventAge) => {
+    expect(housing.projectHousingBudget({ ...input, eventAmount: 0, eventAge })).toEqual({ status: 'invalid-age' });
+  });
+
   test('does not assume missing amounts or a missing event age are zero', () => {
     expect(housing.projectHousingBudget(input)).toEqual({ status: 'missing-age' });
     expect(housing.projectHousingBudget({ ...input, eventAmount: undefined })).toEqual({ status: 'missing-amount' });
