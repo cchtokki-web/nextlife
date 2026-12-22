@@ -336,8 +336,8 @@ export const DashboardSection: React.FC<DashboardSectionProps> = ({
               <dd>{formatValue(terminalAssetDisplay.amount)}</dd>
             </div>
           </dl>
-          {monteCarlo && monteCarlo.goalConditions.basis !== 'legacy_plan' && (
-            <GoalCoverageNote conditions={monteCarlo.goalConditions} />
+          {monteCarloForDisplay && monteCarloForDisplay.goalConditions.basis !== 'legacy_plan' && (
+            <GoalCoverageNote conditions={monteCarloForDisplay.goalConditions} />
           )}
           {judged !== null && judged.hardGoalSuccess !== null && (
             <HardGoalSuccessNote hardGoalSuccess={judged.hardGoalSuccess} />
