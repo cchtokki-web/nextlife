@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react';
 import { signOut, useSession } from 'next-auth/react';
 import { SimulationParams, ScenarioModel } from '../../../core/entities/types';
 import type { EncryptedData } from '../../../core/utils/crypto';
@@ -924,6 +924,9 @@ export function useScenarios() {
 
   // Get current active params
   const activeParams = scenarios.find(s => s.id === activeScenarioId)?.data || initialParams;
+  const activeIdRef = useRef(activeScenarioId);
+  useLayoutEffect(() => { activeIdRef.current = activeScenarioId; }, [activeScenarioId]);
+  const saveQueueRef = useRef<Record<string, Promise<void>>>({});
 
   // 발급 모달에 무엇을 보여 줄지. 발급이 진행 중이면 그것을, 아니면 "키는 있는데 백업이
   // 확인되지 않은" 상태를 보여 준다. 후자는 발급 도중 창을 닫았거나 이메일 전송이 실패한
@@ -945,7 +948,7 @@ export function useScenarios() {
         const lastSavedDataStr = lastSavedParamsRef.current[activeScenario.id];
 
         // Skip saving if data is identical to the last saved/loaded state
-        if (currentDataStr === lastSavedDataStr) {
+        if (currentDataStr === lastSavedDataStr && !saveQueueRef.current[activeScenario.id]) {
           return;
         }
 
@@ -962,7 +965,9 @@ export function useScenarios() {
           // 로그인 사용자의 데이터는 서버에 E2EE로 암호화되어 저장되므로,
           // 로컬 저장소에는 평문 폴백을 남기지 않는다(기기 탈취 시 평문 노출 방지).
           setSaveStatus('saving');
-          const timeoutId = setTimeout(async () => {
+          const save = () => {
+            const previous = saveQueueRef.current[activeScenarioId];
+            const run = async () => {
             try {
               const payloadToSave: EncryptedData = await encryptData(activeScenario.data, localKey, userId);
               const res = await fetch(`/api/scenarios/${activeScenarioId}`, {
@@ -981,16 +986,28 @@ export function useScenarios() {
               console.error('Failed to save cloud data:', err);
               setSaveStatus('error');
             }
-          }, 1500);
+            };
+            const task = previous ? previous.then(run) : run();
+            saveQueueRef.current[activeScenarioId] = task;
+            void task.finally(() => {
+              if (saveQueueRef.current[activeScenarioId] === task) delete saveQueueRef.current[activeScenarioId];
+            });
+          };
+          let started = false;
+          const timeoutId = setTimeout(() => { started = true; void save(); }, 1500);
           // 예약만 해 두고 실행되지 않은 저장은 '저장 중'이 아니다. 여기서 되돌리지 않으면
           // 디바운스 안에 값을 되돌리거나 needsKeyRestore가 켜지는 순간 배지가 그대로 굳는다.
           return () => {
             clearTimeout(timeoutId);
+            if (!started && activeIdRef.current !== activeScenarioId) void save();
             setSaveStatus(prev => (prev === 'saving' ? 'idle' : prev));
           };
         } else {
           // Unauthenticated or local scenario - saved to local storage instantly
-          saveParams(activeScenario.data);
+          if (!saveParams(activeScenario.data)) {
+            setSaveStatus('error');
+            return;
+          }
           setSaveStatus('success');
           setLastSaved(new Date());
           lastSavedParamsRef.current[activeScenarioId] = currentDataStr;
@@ -1185,8 +1202,11 @@ export function useScenarios() {
         alert('가져온 시나리오를 저장하지 못했습니다. 화면의 내용은 아직 서버에 반영되지 않았습니다. 잠시 후 다시 시도해 주세요.');
       }
     } else {
-      saveParams(newData);
-      lastSavedParamsRef.current[id] = JSON.stringify(newData);
+      if (saveParams(newData)) {
+        lastSavedParamsRef.current[id] = JSON.stringify(newData);
+      } else {
+        setSaveStatus('error');
+      }
     }
   }, [status, localKey, session]);
 

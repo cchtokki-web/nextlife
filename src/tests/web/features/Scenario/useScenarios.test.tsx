@@ -103,6 +103,7 @@ beforeEach(() => {
   localStorage.clear();
   loadParams.mockReturnValue(null);
   saveParams.mockReset();
+  saveParams.mockReturnValue(true);
   decryptData.mockReset();
   encryptData.mockReset();
   signOut.mockReset();
@@ -169,6 +170,20 @@ describe('useScenarios — 비로그인', () => {
     await waitFor(() => expect(saveParams).toHaveBeenCalled());
     expect(result.current.saveStatus).toBe('success');
     expect(result.current.activeParams.userProfile.currentAge).toBe(52);
+  });
+
+  test('로컬 저장 실패는 성공으로 표시하지 않고 이탈을 경고한다', async () => {
+    signedOut();
+    saveParams.mockReturnValue(false);
+    const { result } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+    act(() => result.current.handleUpdateActiveParams(prev => ({
+      ...prev, userProfile: { ...prev.userProfile, currentAge: 52 },
+    })));
+    expect(result.current.saveStatus).toBe('error');
+    const event = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
   });
 
   test('같은 값을 다시 넣으면 저장하지 않는다', async () => {
@@ -697,6 +712,75 @@ describe('useScenarios — 로그인 사용자의 자동저장', () => {
   }
 
   const putCalls = () => fetchCalls().filter(isScenarioPut);
+
+  test('디바운스 중 다른 시나리오로 전환해도 편집을 저장한다', async () => {
+    signedIn();
+    localStorage.setItem(KEY_NAME, 'KEY123');
+    encryptData.mockResolvedValue(encrypted);
+    decryptData.mockResolvedValue(initialParams);
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': { data: [
+      { id: 's1', name: 'a', isDefault: true, data: encrypted },
+      { id: 's2', name: 'b', isDefault: false, data: encrypted },
+    ], e2eeEnabled: true } }));
+    const { result } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+    act(() => result.current.handleUpdateActiveParams(prev => ({
+      ...prev, userProfile: { ...prev.userProfile, currentAge: 53 },
+    })));
+    act(() => result.current.setActiveScenarioId('s2'));
+    await waitFor(() => expect(putCalls().some(([url]) => url === '/api/scenarios/s1')).toBe(true), { timeout: 4000 });
+  });
+
+  test('진행 중인 저장 후 원래 값으로 되돌려도 원래 값이 서버에 저장된다', async () => {
+    const { result } = await loadedHook();
+    const original = result.current.activeParams.userProfile.currentAge;
+    let finish!: (r: Response) => void;
+    const first = new Promise<Response>(resolve => { finish = resolve; });
+    const originalFetch = globalThis.fetch;
+    let writes = 0;
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      if (url === '/api/scenarios/s1' && init?.method === 'PUT') {
+        writes++;
+        return writes === 1 ? first : Promise.resolve({ ok: true } as Response);
+      }
+      return originalFetch(url, init);
+    }));
+    vi.useFakeTimers();
+    try {
+      act(() => result.current.handleUpdateActiveParams(prev => ({ ...prev, userProfile: { ...prev.userProfile, currentAge: 53 } })));
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+      act(() => result.current.handleUpdateActiveParams(prev => ({ ...prev, userProfile: { ...prev.userProfile, currentAge: original } })));
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); finish({ ok: true } as Response); await first; });
+      expect(writes).toBe(2);
+    } finally { vi.useRealTimers(); }
+  });
+
+  test('같은 시나리오의 이전 저장이 끝나기 전에 다음 저장을 보내지 않는다', async () => {
+    const { result } = await loadedHook();
+    let finish!: (r: Response) => void;
+    const first = new Promise<Response>(resolve => { finish = resolve; });
+    const originalFetch = globalThis.fetch;
+    let writes = 0;
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      if (url === '/api/scenarios/s1' && init?.method === 'PUT') {
+        writes++;
+        if (writes === 1) return first;
+        return Promise.resolve({ ok: true } as Response);
+      }
+      return originalFetch(url, init);
+    }));
+    vi.useFakeTimers();
+    try {
+      act(() => result.current.handleUpdateActiveParams(prev => ({ ...prev, userProfile: { ...prev.userProfile, currentAge: 53 } })));
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+      expect(writes).toBe(1);
+      act(() => result.current.handleUpdateActiveParams(prev => ({ ...prev, userProfile: { ...prev.userProfile, currentAge: 54 } })));
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+      expect(writes).toBe(1);
+      await act(async () => { finish({ ok: true } as Response); await first; });
+      expect(writes).toBe(2);
+    } finally { vi.useRealTimers(); }
+  });
 
   test('편집 직후에는 저장 중 상태로 표시하고 디바운스 뒤에 보낸다', async () => {
     const { result } = await loadedHook();
