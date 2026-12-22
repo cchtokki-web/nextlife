@@ -17,6 +17,7 @@ import { AgeField } from '../StrategySettings/AgeField';
 import { AGE_MAX, EXPECTANCY_MAX } from '../StrategySettings/ageInput';
 import { retirementGoalDefinition } from './goalCatalog';
 import { RetirementGoalSelector, type GoalFocusRequest } from './RetirementGoalSelector';
+import { HousingBudgetCheck } from './HousingBudgetCheck';
 import { useNumericDraft } from '../../components/fields/numericDraft';
 import InputField from '../../components/InputField';
 import { refreshAgeFromBirthYear } from '../../../core/usecases/investmentTracking/refreshAgeFromBirthYear';
@@ -234,6 +235,10 @@ export function RetirementInputFlow({
             focusGoal={focusGoal}
             onChange={(nextGoals) => onChangeParams(applyRetirementGoals(params, nextGoals))}
           />
+          {goals.some(({ type }) => type === 'HOUSING_STABILITY') && (
+            <HousingBudgetCheck key={params.displayCurrency} currency={params.displayCurrency}
+              startAge={params.userProfile.currentAge} endAge={params.userProfile.expectancy} />
+          )}
         </section>
       )}
     </div>
