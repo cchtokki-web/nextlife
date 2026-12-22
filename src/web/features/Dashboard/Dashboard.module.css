@@ -695,7 +695,7 @@
   cursor: pointer;
 }
 
-.chartTabs button[aria-selected='true'] {
+.chartTabs button[aria-pressed='true'] {
   background: var(--primary);
   color: white;
 }

@@ -506,6 +506,7 @@ export default function Home() {
               onClick={() => handleDownload(analysisIsCurrent ? analysis : null)}
               disabled={isGeneratingPdf || !analysisIsCurrent}
               aria-label="결과 다운로드"
+              aria-describedby="download-status"
               title="결과 다운로드"
               onMouseEnter={() => setHoveredBtn('download')}
               onMouseLeave={() => setHoveredBtn(null)}
@@ -570,6 +571,12 @@ export default function Home() {
             />
         </div>
       </Header>
+
+      <p id="download-status" role="status" aria-label="다운로드 상태" className="mb-2 text-sm text-[var(--foreground-muted)]">
+        {isGeneratingPdf
+          ? '보고서를 생성하고 있습니다.'
+          : !analysisIsCurrent ? '현재 설정을 분석한 뒤 결과를 다운로드할 수 있습니다.' : ''}
+      </p>
 
       <div className="mb-4 flex justify-end">
         <Link href="/quick-diagnosis" target="_blank" rel="noopener noreferrer" prefetch={false}
@@ -717,6 +724,7 @@ export default function Home() {
           <section className={styles.rightColumn}>
             {analysisIsCurrent ? (
               <DashboardSection
+                scenarioId={activeScenarioId}
                 params={analysis.effective.params}
                 result={analysis.result}
                 compareResults={analysis.compareResults}

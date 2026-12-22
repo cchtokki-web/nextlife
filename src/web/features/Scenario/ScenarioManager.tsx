@@ -487,12 +487,13 @@ export const ScenarioManager: React.FC<{
             aria-controls="scenario-management-list"
             onClick={() => setIsExpanded((expanded) => !expanded)}
           >
-            관리
+            시나리오 관리
             {isExpanded
               ? <ChevronUp size={16} aria-hidden="true" />
               : <ChevronDown size={16} aria-hidden="true" />}
           </button>
         </div>
+        <p className={styles.managementDescription}>비교, 복제, 이름 및 파일 관리</p>
         {activeScenario?.isDefault && <span className={styles.activeHint}>기본 시나리오</span>}
         {creationNotice && (
           <p role="status" className={styles.creationNotice}>

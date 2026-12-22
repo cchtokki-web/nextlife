@@ -60,6 +60,11 @@ const presetDataOf = (state: ScenarioState): SimulationParams =>
   (state.handleDuplicateScenario as unknown as ReturnType<typeof vi.fn>).mock.calls[0][2];
 
 describe('ScenarioManager 설정 메뉴', () => {
+  test('접힌 관리 메뉴에도 기능을 명확히 안내한다', () => {
+    render(<ScenarioManager scenarioState={makeScenarioState()} />);
+    expect(screen.getByRole('button', { name: '시나리오 관리' })).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByText('비교, 복제, 이름 및 파일 관리')).toBeInTheDocument();
+  });
   test('현재 시나리오 선택을 먼저 보여주고 관리 목록은 기본으로 접는다', () => {
     render(<ScenarioManager scenarioState={makeScenarioState()} />);
 

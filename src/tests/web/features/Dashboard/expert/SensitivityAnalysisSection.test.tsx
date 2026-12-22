@@ -46,7 +46,7 @@ describe('SensitivityAnalysisSection', () => {
 
   test('기준과 시나리오 금액은 금액 중간에서 줄바꿈하지 않는다', () => {
     render(<SensitivityAnalysisSection baselineDepletionAge={88} baselineEndingAssets={1723620000} scenarios={[
-      scenario({ key: 'later', label: '은퇴시점 +3년', endingAssets: 2999000000, endingAssetsDelta: 1275380000 }),
+      scenario({ key: 'retirementLater', label: '은퇴시점 +3년', endingAssets: 2999000000, endingAssetsDelta: 1275380000 }),
     ]} />);
     expect(screen.getByText('17억 2,362만원')).toHaveClass('whitespace-nowrap');
     expect(screen.getByText('29억 9,900만원')).toHaveClass('whitespace-nowrap');
