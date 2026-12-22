@@ -13,6 +13,7 @@ vi.mock('@/infrastructure/db/prisma', () => ({
   prisma: {
     user: {
       upsert: vi.fn(),
+      findUnique: vi.fn(),
       updateMany: vi.fn(),
     },
   },
@@ -22,7 +23,7 @@ import type { Session } from 'next-auth';
 import { getServerSession } from 'next-auth/next';
 import { prisma } from '@/infrastructure/db/prisma';
 import { isDevMode } from '@/core/utils/isDevMode';
-import { PUT } from '@/app/api/user/data/route';
+import { GET, PUT } from '@/app/api/user/data/route';
 
 const EMAIL = 'a@b.com';
 
@@ -42,7 +43,7 @@ let consoleError: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mockedGetServerSession.mockResolvedValue({ user: { email: EMAIL } } as unknown as Session);
+  mockedGetServerSession.mockResolvedValue({ user: { id: 'user-id', email: EMAIL } } as unknown as Session);
   mockedIsDevMode.mockReturnValue(false);
   mockedUpdateMany.mockResolvedValue({ count: 1 });
   consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -50,6 +51,20 @@ beforeEach(() => {
 
 afterEach(() => {
   consoleError.mockRestore();
+});
+
+describe('탈퇴 후 재가입 계정의 데이터 격리', () => {
+  test('옛 세션의 사용자 ID로만 읽고 쓴다', async () => {
+    mockedGetServerSession.mockResolvedValue({ user: { id: 'old-id', email: EMAIL } } as unknown as Session);
+    vi.mocked(prisma.user.findUnique).mockImplementation((async (args: { where: { id?: string } }) =>
+      args.where.id === 'old-id' ? null : { simulationData: '{"private":true}' }
+    ) as never);
+    mockedUpdateMany.mockImplementation((async (args: { where: { id?: string } }) =>
+      ({ count: args.where.id === 'old-id' ? 0 : 1 })) as never);
+    const read = await GET(new Request('http://localhost/api/user/data'));
+    expect(await read.json()).not.toEqual({ data: { private: true } });
+    expect((await PUT(makeRequest())).status).toBe(401);
+  });
 });
 
 // 세션 전략이 jwt라 User 행을 지워도 쿠키는 만료까지 살아 있다. 예전에는 이 라우트의 upsert가
@@ -69,7 +84,7 @@ describe('PUT /api/user/data — 삭제된 사용자 부활 차단', () => {
 
     expect(res.status).toBe(200);
     expect(mockedUpdateMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { email: EMAIL } })
+      expect.objectContaining({ where: { id: 'user-id' } })
     );
     expect(mockedUpsert).not.toHaveBeenCalled();
   });

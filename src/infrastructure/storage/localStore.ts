@@ -49,11 +49,13 @@ function stashUnreadableParams(): void {
   }
 }
 
-export const saveParams = (params: SimulationParams): void => {
-  if (typeof window === 'undefined') return;
+export const saveParams = (params: SimulationParams): boolean => {
+  if (typeof window === 'undefined') return false;
   try {
     localStorage.setItem(SIMULATOR_PARAMS_KEY, JSON.stringify(params));
+    return true;
   } catch (e) {
     console.error('Failed to save simulation params to LocalStorage:', e);
+    return false;
   }
 };

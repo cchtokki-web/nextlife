@@ -7,12 +7,12 @@ export async function GET(_req: Request) {
   try {
     const session = await getAppSession();
 
-    if (!session || !session.user || !session.user.email) {
+    if (!session?.user?.id || (isDevMode() && !session.user.email)) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
     const user = await prisma.user.findUnique({
-      where: { email: session.user.email },
+      where: isDevMode() ? { email: session.user.email! } : { id: session.user.id },
       select: { simulationData: true },
     });
 
@@ -34,7 +34,7 @@ export async function PUT(req: Request) {
   try {
     const session = await getAppSession();
 
-    if (!session || !session.user || !session.user.email) {
+    if (!session?.user?.id || (isDevMode() && !session.user.email)) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
@@ -53,10 +53,10 @@ export async function PUT(req: Request) {
       // 토큰을 가진 사용자가 저장을 한 번 호출하는 것만으로 상위 등급 계정이 생기면 안 된다.
       // id도 넣지 않는다 — 고정 리터럴을 쓰면 두 번째 생성에서 PK가 충돌한다.
       await prisma.user.upsert({
-        where: { email: session.user.email },
+        where: { email: session.user.email! },
         update: { simulationData: simulationDataString },
         create: {
-          email: session.user.email,
+          email: session.user.email!,
           name: session.user.name || 'Dev User',
           tier: session.user.tier || 'basic',
           simulationData: simulationDataString,
@@ -66,7 +66,7 @@ export async function PUT(req: Request) {
       // update가 아니라 updateMany인 이유: 행이 없으면 update는 P2025로 던진다.
       // count로 받아 401로 답한다.
       const { count } = await prisma.user.updateMany({
-        where: { email: session.user.email },
+        where: { id: session.user.id },
         data: { simulationData: simulationDataString },
       });
       if (count === 0) {

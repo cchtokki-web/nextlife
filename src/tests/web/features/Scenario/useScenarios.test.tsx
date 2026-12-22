@@ -103,6 +103,7 @@ beforeEach(() => {
   localStorage.clear();
   loadParams.mockReturnValue(null);
   saveParams.mockReset();
+  saveParams.mockReturnValue(true);
   decryptData.mockReset();
   encryptData.mockReset();
   signOut.mockReset();
@@ -169,6 +170,20 @@ describe('useScenarios — 비로그인', () => {
     await waitFor(() => expect(saveParams).toHaveBeenCalled());
     expect(result.current.saveStatus).toBe('success');
     expect(result.current.activeParams.userProfile.currentAge).toBe(52);
+  });
+
+  test('로컬 저장 실패는 성공으로 표시하지 않고 이탈을 경고한다', async () => {
+    signedOut();
+    saveParams.mockReturnValue(false);
+    const { result } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+    act(() => result.current.handleUpdateActiveParams(prev => ({
+      ...prev, userProfile: { ...prev.userProfile, currentAge: 52 },
+    })));
+    expect(result.current.saveStatus).toBe('error');
+    const event = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
   });
 
   test('같은 값을 다시 넣으면 저장하지 않는다', async () => {
@@ -361,7 +376,7 @@ describe('useScenarios — 로그인', () => {
     encryptData.mockResolvedValue(encrypted);
     vi.stubGlobal('fetch', mockFetch({
       '/api/scenarios': {
-        data: [{ id: 's1', name: '내 시나리오', isDefault: true, data: initialParams }],
+        data: [{ id: 's1', name: '내 시나리오', isDefault: true, data: initialParams, migrationExpectedData: JSON.stringify(initialParams) }],
       },
     }));
 
@@ -378,6 +393,103 @@ describe('useScenarios — 로그인', () => {
       return call!;
     });
     expect(JSON.parse(reencrypt[1]!.body as string).data).toEqual(encrypted);
+  });
+
+  test('old server without a migration precondition leaves plaintext dirty and sends no data write', async () => {
+    signedIn();
+    localStorage.setItem(KEY_NAME, 'KEY123');
+    encryptData.mockResolvedValue(encrypted);
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': { data: [{ id: 's1', name: 'x', isDefault: true, data: initialParams }] } }));
+    const { result } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.isLoaded && result.current.saveStatus === 'error').toBe(true));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 1700)); });
+    expect(fetchCalls().filter(isScenarioPut)).toHaveLength(0);
+    const event = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+  });
+
+  test('conflicted migration blocks queued import and leaves data dirty', async () => {
+    signedIn();
+    localStorage.setItem(KEY_NAME, 'KEY123');
+    encryptData.mockResolvedValue(encrypted);
+    let finish!: (response: Response) => void;
+    const expected = JSON.stringify(initialParams, null, 2);
+    const baseFetch = mockFetch({ '/api/scenarios': { data: [{ id: 's1', name: 'x', isDefault: true, data: initialParams, migrationExpectedData: expected }] } });
+    const writes: Record<string, unknown>[] = [];
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      if (url === '/api/scenarios/s1' && init?.method === 'PUT') {
+        writes.push(JSON.parse(String(init.body)));
+        return new Promise<Response>(resolve => { finish = resolve; });
+      }
+      return baseFetch(url, init);
+    }));
+    const { result } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.isLoaded && writes.length === 1).toBe(true));
+    expect(writes[0].migrationExpectedData).toBe(expected);
+    let importing!: Promise<boolean>;
+    act(() => { importing = result.current.importScenarioData('s1', { ...initialParams, userProfile: { ...initialParams.userProfile, currentAge: 54 } }); });
+    await act(async () => { finish({ ok: false, status: 409 } as Response); expect(await importing).toBe(false); });
+    expect(writes).toHaveLength(1);
+    expect(result.current.saveStatus).toBe('error');
+    const event = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+  });
+
+  test('pending plaintext migration finishes before a newer import writes', async () => {
+    signedIn();
+    localStorage.setItem(KEY_NAME, 'KEY123');
+    encryptData.mockImplementation(async (data: SimulationParams) => ({ ...encrypted, ciphertext: String(data.userProfile.currentAge) }));
+    let finishMigration!: (response: Response) => void;
+    const baseFetch = mockFetch({ '/api/scenarios': { data: [{ id: 's1', name: 'x', isDefault: true, data: initialParams, migrationExpectedData: JSON.stringify(initialParams) }] } });
+    const writes: string[] = [];
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      if (url === '/api/scenarios/s1' && init?.method === 'PUT') {
+        writes.push(JSON.parse(String(init.body)).data.ciphertext);
+        if (writes.length === 1) return new Promise<Response>(resolve => { finishMigration = resolve; });
+        return Promise.resolve({ ok: true } as Response);
+      }
+      return baseFetch(url, init);
+    }));
+    const { result } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.isLoaded && writes.length === 1).toBe(true));
+    let importing!: Promise<unknown>;
+    act(() => { importing = result.current.importScenarioData('s1', { ...initialParams, userProfile: { ...initialParams.userProfile, currentAge: 54 } }); });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+    expect(writes).toHaveLength(1);
+    await act(async () => { finishMigration({ ok: true } as Response); await importing; });
+    expect(writes).toEqual([String(initialParams.userProfile.currentAge), '54']);
+  });
+
+  test('failed plaintext migration remains dirty and blocks later import', async () => {
+    signedIn();
+    localStorage.setItem(KEY_NAME, 'KEY123');
+    encryptData.mockResolvedValue(encrypted);
+    const baseFetch = mockFetch({ '/api/scenarios': { data: [{ id: 's1', name: 'x', isDefault: true, data: initialParams, migrationExpectedData: JSON.stringify(initialParams) }] } });
+    let finish!: (response: Response) => void;
+    let writes = 0;
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      if (url === '/api/scenarios/s1' && init?.method === 'PUT') {
+        writes++;
+        return writes === 1 ? new Promise<Response>(resolve => { finish = resolve; }) : Promise.resolve({ ok: true } as Response);
+      }
+      return baseFetch(url, init);
+    }));
+    const { result } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.isLoaded && writes === 1).toBe(true));
+    const before = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(before);
+    expect(before.defaultPrevented).toBe(true);
+    await act(async () => { finish({ ok: false, status: 500 } as Response); });
+    expect(result.current.saveStatus).toBe('error');
+    const after = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(after);
+    expect(after.defaultPrevented).toBe(true);
+    let saved = false;
+    await act(async () => { saved = await result.current.importScenarioData('s1', { ...initialParams, userProfile: { ...initialParams.userProfile, currentAge: 54 } }); });
+    expect(saved).toBe(false);
+    expect(writes).toBe(1);
   });
 
   test('암호화된 시나리오를 키로 복호화해 읽는다', async () => {
@@ -697,6 +809,149 @@ describe('useScenarios — 로그인 사용자의 자동저장', () => {
   }
 
   const putCalls = () => fetchCalls().filter(isScenarioPut);
+
+  test('후속 저장이 진행 중이면 먼저 끝난 저장이 성공을 표시하지 않는다', async () => {
+    const { result } = await loadedHook();
+    let finishFirst!: (r: Response) => void;
+    let finishSecond!: (r: Response) => void;
+    const first = new Promise<Response>(resolve => { finishFirst = resolve; });
+    const second = new Promise<Response>(resolve => { finishSecond = resolve; });
+    const base = globalThis.fetch;
+    let writes = 0;
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      if (url === '/api/scenarios/s1' && init?.method === 'PUT') return ++writes === 1 ? first : second;
+      return base(url, init);
+    }));
+    vi.useFakeTimers();
+    try {
+      act(() => result.current.handleUpdateActiveParams(prev => ({ ...prev, userProfile: { ...prev.userProfile, currentAge: 53 } })));
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+      act(() => result.current.handleUpdateActiveParams(prev => ({ ...prev, userProfile: { ...prev.userProfile, currentAge: 54 } })));
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+      await act(async () => { finishFirst({ ok: true } as Response); await first; });
+      expect(writes).toBe(2);
+      expect(result.current.saveStatus).toBe('saving');
+      await act(async () => { finishSecond({ ok: true } as Response); await second; });
+      expect(result.current.saveStatus).toBe('success');
+    } finally { vi.useRealTimers(); }
+  });
+
+  test('진행 중인 자동저장 뒤 가져오기를 순서대로 저장한다', async () => {
+    const { result } = await loadedHook();
+    let finish!: (r: Response) => void;
+    const first = new Promise<Response>(resolve => { finish = resolve; });
+    const base = globalThis.fetch;
+    let writes = 0;
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      if (url === '/api/scenarios/s1' && init?.method === 'PUT') {
+        writes++;
+        return writes === 1 ? first : Promise.resolve({ ok: true } as Response);
+      }
+      return base(url, init);
+    }));
+    vi.useFakeTimers();
+    try {
+      act(() => result.current.handleUpdateActiveParams(prev => ({ ...prev, userProfile: { ...prev.userProfile, currentAge: 53 } })));
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+      let importing!: Promise<boolean>;
+      act(() => { importing = result.current.handleUpdateScenarioData('s1', { ...initialParams, userProfile: { ...initialParams.userProfile, currentAge: 54 } }); });
+      await act(async () => { await Promise.resolve(); });
+      expect(writes).toBe(1);
+      await act(async () => { finish({ ok: true } as Response); await importing; });
+      expect(writes).toBe(2);
+    } finally { vi.useRealTimers(); }
+  });
+
+  test('비활성 시나리오의 저장 실패도 이탈을 경고한다', async () => {
+    signedIn();
+    localStorage.setItem(KEY_NAME, 'KEY123');
+    encryptData.mockResolvedValue(encrypted);
+    decryptData.mockResolvedValue(initialParams);
+    const base = mockFetch({ '/api/scenarios': { data: [
+      { id: 's1', name: 'a', isDefault: true, data: encrypted },
+      { id: 's2', name: 'b', isDefault: false, data: encrypted },
+    ], e2eeEnabled: true } });
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) =>
+      url === '/api/scenarios/s1' && init?.method === 'PUT'
+        ? Promise.resolve({ ok: false, status: 500 } as Response) : base(url, init)));
+    const { result } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+    act(() => result.current.handleUpdateActiveParams(prev => ({ ...prev, userProfile: { ...prev.userProfile, currentAge: 53 } })));
+    act(() => result.current.setActiveScenarioId('s2'));
+    await waitFor(() => expect(result.current.saveStatus).toBe('error'));
+    const event = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+  });
+
+  test('디바운스 중 다른 시나리오로 전환해도 편집을 저장한다', async () => {
+    signedIn();
+    localStorage.setItem(KEY_NAME, 'KEY123');
+    encryptData.mockResolvedValue(encrypted);
+    decryptData.mockResolvedValue(initialParams);
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': { data: [
+      { id: 's1', name: 'a', isDefault: true, data: encrypted },
+      { id: 's2', name: 'b', isDefault: false, data: encrypted },
+    ], e2eeEnabled: true } }));
+    const { result } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+    act(() => result.current.handleUpdateActiveParams(prev => ({
+      ...prev, userProfile: { ...prev.userProfile, currentAge: 53 },
+    })));
+    act(() => result.current.setActiveScenarioId('s2'));
+    await waitFor(() => expect(putCalls().some(([url]) => url === '/api/scenarios/s1')).toBe(true), { timeout: 4000 });
+  });
+
+  test('진행 중인 저장 후 원래 값으로 되돌려도 원래 값이 서버에 저장된다', async () => {
+    const { result } = await loadedHook();
+    const original = result.current.activeParams.userProfile.currentAge;
+    let finish!: (r: Response) => void;
+    const first = new Promise<Response>(resolve => { finish = resolve; });
+    const originalFetch = globalThis.fetch;
+    let writes = 0;
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      if (url === '/api/scenarios/s1' && init?.method === 'PUT') {
+        writes++;
+        return writes === 1 ? first : Promise.resolve({ ok: true } as Response);
+      }
+      return originalFetch(url, init);
+    }));
+    vi.useFakeTimers();
+    try {
+      act(() => result.current.handleUpdateActiveParams(prev => ({ ...prev, userProfile: { ...prev.userProfile, currentAge: 53 } })));
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+      act(() => result.current.handleUpdateActiveParams(prev => ({ ...prev, userProfile: { ...prev.userProfile, currentAge: original } })));
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); finish({ ok: true } as Response); await first; });
+      expect(writes).toBe(2);
+    } finally { vi.useRealTimers(); }
+  });
+
+  test('같은 시나리오의 이전 저장이 끝나기 전에 다음 저장을 보내지 않는다', async () => {
+    const { result } = await loadedHook();
+    let finish!: (r: Response) => void;
+    const first = new Promise<Response>(resolve => { finish = resolve; });
+    const originalFetch = globalThis.fetch;
+    let writes = 0;
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      if (url === '/api/scenarios/s1' && init?.method === 'PUT') {
+        writes++;
+        if (writes === 1) return first;
+        return Promise.resolve({ ok: true } as Response);
+      }
+      return originalFetch(url, init);
+    }));
+    vi.useFakeTimers();
+    try {
+      act(() => result.current.handleUpdateActiveParams(prev => ({ ...prev, userProfile: { ...prev.userProfile, currentAge: 53 } })));
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+      expect(writes).toBe(1);
+      act(() => result.current.handleUpdateActiveParams(prev => ({ ...prev, userProfile: { ...prev.userProfile, currentAge: 54 } })));
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+      expect(writes).toBe(1);
+      await act(async () => { finish({ ok: true } as Response); await first; });
+      expect(writes).toBe(2);
+    } finally { vi.useRealTimers(); }
+  });
 
   test('편집 직후에는 저장 중 상태로 표시하고 디바운스 뒤에 보낸다', async () => {
     const { result } = await loadedHook();

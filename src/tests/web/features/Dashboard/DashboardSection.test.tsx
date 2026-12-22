@@ -925,6 +925,22 @@ describe('DashboardSection - 현재 계획 진단', () => {
   });
 
   // 판정하지 않은 목표를 밝히지 않으면 "판정하지 않음"이 "판정해서 통과함"으로 읽힌다.
+  test('새 입력을 계산하는 동안 이전 결과의 목표 판정 안내를 숨긴다', () => {
+    const previous = {
+      ...monteCarloWith(0.9, 0.9),
+      goalConditions: {
+        ...LEGACY_GOAL_CONDITIONS,
+        basis: 'selected_goals' as const,
+        unmeasuredGoals: ['TAX_OPTIMIZATION' as const],
+      },
+    };
+    const { rerender } = render(<DashboardSection params={params} result={result} monteCarloStatus="done" monteCarlo={previous} />);
+    expect(diagnosis()).toHaveTextContent('반영되지 않은 목표: 세금 최소화');
+    rerender(<DashboardSection params={{ ...params, userProfile: { ...params.userProfile, retirementAge: 62 } }} result={result} monteCarloStatus="running" monteCarlo={previous} />);
+    expect(diagnosis()).not.toHaveTextContent('반영되지 않은 목표: 세금 최소화');
+    expect(diagnosis()).toHaveTextContent('계산 중');
+  });
+
   test('확률에 반영되지 않은 목표를 밝힌다', () => {
     render(
       <DashboardSection

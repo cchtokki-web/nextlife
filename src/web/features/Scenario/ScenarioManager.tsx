@@ -200,6 +200,13 @@ export const ScenarioManager: React.FC<{
   const [presetError, setPresetError] = useState<string | null>(null);
   const [importTargetId, setImportTargetId] = useState<string | null>(null);
   const modalRef = useRef<HTMLDivElement | null>(null);
+  const mountedRef = useRef(false);
+  const selectionVersionRef = useRef(0);
+  useEffect(() => { selectionVersionRef.current += 1; }, [scenarioState.activeScenarioId]);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   const handleImportClick = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -212,28 +219,47 @@ export const ScenarioManager: React.FC<{
     const file = e.target.files?.[0];
     if (!file || !importTargetId) return;
 
+    const input = e.target;
+    const selectionVersion = selectionVersionRef.current;
     const reader = new FileReader();
-    reader.onload = (event) => {
+    const handleReadFailure = () => {
+      input.value = '';
+      if (!mountedRef.current) return;
+      setImportTargetId(null);
+      alert('파일을 읽거나 저장하는 중 오류가 발생했습니다.');
+    };
+    reader.onerror = handleReadFailure;
+    reader.onabort = handleReadFailure;
+    reader.onload = async (event) => {
+      if (!mountedRef.current) return;
+      input.value = '';
+      setImportTargetId(null);
       try {
         const json = JSON.parse(event.target?.result as string);
         // userProfile 유무는 "시나리오 파일이 맞는가"의 최소 판별일 뿐이다. 값의 정제는
         // importScenarioData가 다른 로드 경로와 같은 migrateParams로 처리한다 — 여기서
         // 캐스팅해 넘기면 조작된 JSON이 그대로 상태와 엔진까지 들어간다.
         if (json && typeof json === 'object' && json.userProfile) {
-          scenarioState.importScenarioData(importTargetId, json);
-          scenarioState.setActiveScenarioId(importTargetId);
+          const saved = await scenarioState.importScenarioData(importTargetId, json);
+          if (!mountedRef.current || !saved) return;
+          if (selectionVersionRef.current === selectionVersion) {
+            scenarioState.setActiveScenarioId(importTargetId);
+          }
           alert('시나리오 데이터를 성공적으로 불러왔습니다.');
         } else {
           alert('올바른 시나리오 데이터 파일이 아닙니다.');
         }
       } catch (err) {
-        console.error('Failed to parse JSON file:', err);
-        alert('파일을 읽는 중 오류가 발생했습니다.');
+        if (!mountedRef.current) return;
+        console.error('Failed to import JSON file:', err);
+        alert('파일을 읽거나 저장하는 중 오류가 발생했습니다.');
       }
-      e.target.value = '';
-      setImportTargetId(null);
     };
-    reader.readAsText(file);
+    try {
+      reader.readAsText(file);
+    } catch {
+      handleReadFailure();
+    }
   };
 
   const handleExportScenario = (e: React.MouseEvent, scenario: ScenarioModel) => {
@@ -472,7 +498,7 @@ export const ScenarioManager: React.FC<{
               id="active-scenario-select"
               className={styles.scenarioSelect}
               value={activeScenarioId ?? ''}
-              onChange={(event) => setActiveScenarioId(event.target.value)}
+              onChange={(event) => { selectionVersionRef.current += 1; setActiveScenarioId(event.target.value); }}
             >
               {scenarios.map((scenario) => (
                 <option key={scenario.id} value={scenario.id}>{scenario.name}</option>
@@ -571,7 +597,7 @@ export const ScenarioManager: React.FC<{
                 analysisIsCurrent={analysisIsCurrent}
                 analysisFailed={analysisFailed}
                 isDuplicateDisabled={scenarios.length >= MAX_SCENARIO_COUNT}
-                onSelect={() => setActiveScenarioId(s.id)}
+                onSelect={() => { selectionVersionRef.current += 1; setActiveScenarioId(s.id); }}
                 onToggleCompare={() => toggleCompareScenario(s.id)}
                 onRename={(newName) => handleRenameScenario(s.id, newName)}
                 onDuplicate={() => handleDuplicateScenario(s.id)}
