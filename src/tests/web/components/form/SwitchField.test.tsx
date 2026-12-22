@@ -1,8 +1,17 @@
 import { describe, test, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { SwitchField } from '@/web/components/form/SwitchField';
+import userEvent from '@testing-library/user-event';
 
 describe('SwitchField', () => {
+  test('도움말 클릭은 스위치를 바꾸지 않는다', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(<SwitchField label="자동 인출" description="설명" tooltipText="도움말 내용" checked={false} onChange={onChange} />);
+    await user.click(screen.getByRole('button', { name: '도움말' }));
+    expect(screen.getByRole('tooltip')).toHaveTextContent('도움말 내용');
+    expect(onChange).not.toHaveBeenCalled();
+  });
   test('라벨과 설명문을 렌더링한다', () => {
     render(
       <SwitchField

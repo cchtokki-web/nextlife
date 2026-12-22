@@ -1,6 +1,6 @@
 'use client';
 
-import { useId, useState, type ReactNode } from 'react';
+import { useEffect, useId, useState, type ReactNode } from 'react';
 
 interface TooltipProps {
   label: ReactNode;
@@ -9,16 +9,26 @@ interface TooltipProps {
 
 export function Tooltip({ label, children }: TooltipProps) {
   const [visible, setVisible] = useState(false);
+  const [clicked, setClicked] = useState(false);
   const tooltipId = useId();
 
+  useEffect(() => {
+    if (!visible) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { setVisible(false); setClicked(false); }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [visible]);
+
   const show = () => setVisible(true);
-  const hide = () => setVisible(false);
+  const hide = () => { setVisible(false); setClicked(false); };
 
   return (
-    <span className="relative inline-flex" onMouseEnter={show} onMouseLeave={hide}>
-      <span tabIndex={0} onFocus={show} onBlur={hide} aria-describedby={visible ? tooltipId : undefined}>
+    <span className="relative inline-flex" onMouseEnter={show} onMouseLeave={(event) => { if (!clicked && !event.currentTarget.contains(document.activeElement)) hide(); }}>
+      <button type="button" onFocus={show} onBlur={hide} onClick={() => { setVisible(!clicked); setClicked(!clicked); }} aria-describedby={visible ? tooltipId : undefined}>
         {children}
-      </span>
+      </button>
       {visible && (
         <span
           id={tooltipId}

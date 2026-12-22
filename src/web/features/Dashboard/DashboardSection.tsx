@@ -431,11 +431,11 @@ export const DashboardSection: React.FC<DashboardSectionProps> = ({
               planOutcome={planOutcome}
               monteCarlo={monteCarloForDisplay}
             />
-            <div className={styles.chartTabs} role="tablist" aria-label="현금흐름 차트 선택">
-              <button type="button" role="tab" aria-selected={compositionChart === 'income'} onClick={() => setCompositionChart('income')}>소득 구성</button>
-              <button type="button" role="tab" aria-selected={compositionChart === 'spending'} onClick={() => setCompositionChart('spending')}>지출 구성</button>
+            <div className={styles.chartTabs} role="group" aria-label="현금흐름 차트 선택">
+              <button type="button" aria-pressed={compositionChart === 'income'} onClick={() => setCompositionChart('income')}>소득 구성</button>
+              <button type="button" aria-pressed={compositionChart === 'spending'} onClick={() => setCompositionChart('spending')}>지출 구성</button>
             </div>
-            <div role="tabpanel">
+            <div>
               {compositionChart === 'income' ? (
                 <IncomeCompositionChart
                   params={params}

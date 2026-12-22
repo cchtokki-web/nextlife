@@ -1,6 +1,7 @@
 import { afterEach, describe, test, expect, vi } from 'vitest';
 import { initialParams } from '@/infrastructure/storage/localStore';
 import { act, render, screen, fireEvent, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { DashboardSection } from '@/web/features/Dashboard/DashboardSection';
 import {
   CompleteWithdrawalPlan,
@@ -348,17 +349,28 @@ describe('DashboardSection - IA 순서', () => {
     expect(screen.queryByRole('button', { name: '자산 구성 상세보기' })).not.toBeInTheDocument();
   });
 
+  test('소득·지출 구성은 키보드로 전환된다', async () => {
+    const user = userEvent.setup();
+    render(<DashboardSection params={params} result={result} recommendation={recommendation} />);
+    const spending = screen.getByRole('button', { name: '지출 구성' });
+    spending.focus();
+    await user.keyboard('{Enter}');
+    expect(spending).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText(/은퇴 후 연령별 월 생활비 재원 구성/)).toBeInTheDocument();
+  });
+
   test('소득·지출 구성은 한 자리에서 탭으로 전환된다', () => {
     render(<DashboardSection params={params} result={result} recommendation={recommendation} />);
 
-    const incomeTab = screen.getByRole('tab', { name: '소득 구성' });
-    const spendingTab = screen.getByRole('tab', { name: '지출 구성' });
-    expect(incomeTab).toHaveAttribute('aria-selected', 'true');
+    const incomeTab = screen.getByRole('button', { name: '소득 구성' });
+    const spendingTab = screen.getByRole('button', { name: '지출 구성' });
+    expect(incomeTab).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByText(/연령별 소득원 구성/)).toBeInTheDocument();
 
     fireEvent.click(spendingTab);
 
-    expect(spendingTab).toHaveAttribute('aria-selected', 'true');
+    expect(spendingTab).toHaveAttribute('aria-pressed', 'true');
+    expect(incomeTab).toHaveAttribute('aria-pressed', 'false');
     expect(screen.getByText(/은퇴 후 연령별 월 생활비 재원 구성/)).toBeInTheDocument();
     expect(screen.queryByText(/연령별 소득원 구성/)).not.toBeInTheDocument();
   });
