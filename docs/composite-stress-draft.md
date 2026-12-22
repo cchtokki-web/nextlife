@@ -1,5 +1,21 @@
 # Composite stress — isolated MVP, not release-ready
 
+## Separate synthetic cash-only inflation illustration
+
+`cashInflationIllustration` is an independent internal illustration, not a saved
+plan, composite stress, return shock, forecast, or substitute for the engine.
+It accepts an explicitly hypothetical initial cash balance and fixed monthly
+spending in whole KRW. It assumes spending begins immediately, no interest,
+income, assets, contributions, taxes, fees, healthcare, borrowing or other cash
+flows. The baseline inflation rate is 0–20% per year; the alternate rate is
+3 percentage points higher for the first three years, reverting afterwards.
+Price changes apply at year boundaries, with permanent accumulated effects.
+Monthly bills are rounded half up to whole won; unpaid bills do not accrue debt.
+Closing real cash is rounded half up after deflation by the exact closing price
+index. Indices are exact rational strings. It rejects unsupported, unknown or
+unsafe values, including outputs beyond safe integer won amounts. It has no UI,
+persistence or plan integration; none should be inferred from its existence.
+
 `computeCompositeStress` is an internal-only comparison; it is not connected to UI,
 PDF, persisted scenarios, or production flows. It is not a forecast. Do not expose
 it without broader validation, assumption-source and duration disclosure, and UI tests.
