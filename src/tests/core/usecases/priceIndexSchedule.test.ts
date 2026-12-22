@@ -40,6 +40,21 @@ describe('price index schedule', () => {
     for (const value of [-1, 0.5, NaN, Infinity]) expect(() => s.toRealWon(value, 0, 1)).toThrow();
   });
 
+  it('rejects accessor fields before they can change after validation', () => {
+    let reads = 0;
+    const shock = { startYear: 0, endYear: 0, get increaseBasisPoints() { return ++reads <= 3 ? 1 : 999999; } };
+    expect(() => createPriceIndexSchedule({ years: 1, annualInflationBasisPoints: 0, shock })).toThrow('Unsupported price index schedule input');
+    expect(reads).toBe(0);
+  });
+
+  it('uses the validated data properties rather than proxy get traps', () => {
+    const shock = new Proxy({ startYear: 0, endYear: 0, increaseBasisPoints: 100 }, {
+      get(target, key, receiver) { return key === 'increaseBasisPoints' ? 999999 : Reflect.get(target, key, receiver); },
+    });
+    const schedule = createPriceIndexSchedule({ years: 1, annualInflationBasisPoints: 0, shock });
+    expect(schedule.yearEnd(0)).toEqual({ numerator: '10100', denominator: '10000' });
+  });
+
   it('converts whole won exactly at each valuation boundary, rounding half up', () => {
     const s = createPriceIndexSchedule({ years: 2, annualInflationBasisPoints: 2000 });
     expect(s.toRealWon(3, 0, 11)).toBe(3);

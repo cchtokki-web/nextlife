@@ -10,16 +10,23 @@ type Index = { numerator: string; denominator: string };
  * Index strings are exact, intentionally unreduced rational numbers. */
 export function createPriceIndexSchedule(input: ScheduleInput) {
   const fail = (): never => { throw new Error('Unsupported price index schedule input'); };
-  const checkKeys = (value: object, allowed: string[]) => {
+  const snapshot = <T extends object>(value: T, allowed: string[]): T => {
     if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype ||
-        Reflect.ownKeys(value).some(k => typeof k !== 'string' || !allowed.includes(k))) fail();
+        Reflect.ownKeys(value).some(k => typeof k !== 'string' || !allowed.includes(k))) return fail();
+    const result: Record<string, unknown> = {};
+    for (const key of Reflect.ownKeys(value)) {
+      if (typeof key !== 'string' || !allowed.includes(key)) return fail();
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      if (!descriptor || !('value' in descriptor)) return fail();
+      result[key] = descriptor.value;
+    }
+    return result as T;
   };
-  checkKeys(input, ['years', 'annualInflationBasisPoints', 'shock']);
-  const { years, annualInflationBasisPoints, shock } = input;
+  const { years, annualInflationBasisPoints, shock: shockInput } = snapshot(input, ['years', 'annualInflationBasisPoints', 'shock']);
+  const shock = shockInput === undefined ? undefined : snapshot(shockInput, ['startYear', 'endYear', 'increaseBasisPoints']);
   if (!Number.isSafeInteger(years) || years < 1 || years > 121 ||
       !Number.isSafeInteger(annualInflationBasisPoints) || annualInflationBasisPoints < 0 || annualInflationBasisPoints > 2000) fail();
   if (shock !== undefined) {
-    checkKeys(shock, ['startYear', 'endYear', 'increaseBasisPoints']);
     if (![shock.startYear, shock.endYear, shock.increaseBasisPoints].every(Number.isSafeInteger) ||
         shock.startYear < 0 || shock.endYear < shock.startYear || shock.endYear >= years ||
         shock.increaseBasisPoints < 0 || shock.increaseBasisPoints > 3000 ||
