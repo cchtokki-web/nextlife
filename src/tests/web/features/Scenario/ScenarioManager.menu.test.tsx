@@ -103,6 +103,44 @@ describe('ScenarioManager 설정 메뉴', () => {
     expect(state.setActiveScenarioId).not.toHaveBeenCalled();
     alert.mockRestore();
   });
+  test('pending import does not override a later scenario selection', async () => {
+    let finish!: (value: boolean) => void;
+    const importing = vi.fn(() => new Promise<boolean>(resolve => { finish = resolve; }));
+    const state = makeScenarioState({ importScenarioData: importing } as unknown as Partial<ScenarioState>);
+    const alert = vi.spyOn(window, 'alert').mockImplementation(() => {});
+    const view = render(<ScenarioManager scenarioState={state} />);
+    fireEvent.click(screen.getByRole('button', { name: /관리/ }));
+    fireEvent.click(screen.getAllByTitle('불러오기')[1]);
+    fireEvent.change(view.container.querySelector('#scenario-file-input')!, { target: { files: [new File([JSON.stringify(initialParams)], 'scenario.json')] } });
+    await waitFor(() => expect(importing).toHaveBeenCalled());
+    fireEvent.click(screen.getAllByText('기본 시나리오', { selector: 'span' })[1]);
+    (state.setActiveScenarioId as ReturnType<typeof vi.fn>).mockClear();
+    await act(async () => { finish(true); });
+    expect(state.setActiveScenarioId).not.toHaveBeenCalled();
+    expect(alert).toHaveBeenCalledWith('시나리오 데이터를 성공적으로 불러왔습니다.');
+    alert.mockRestore();
+  });
+  test.each(['error', 'abort'])('file read %s resets input and reports failure', (eventName) => {
+    const importing = vi.fn();
+    const state = makeScenarioState({ importScenarioData: importing } as unknown as Partial<ScenarioState>);
+    const alert = vi.spyOn(window, 'alert').mockImplementation(() => {});
+    const read = vi.spyOn(FileReader.prototype, 'readAsText').mockImplementation(function (this: FileReader) {
+      this.dispatchEvent(new ProgressEvent(eventName));
+    });
+    const view = render(<ScenarioManager scenarioState={state} />);
+    fireEvent.click(screen.getByRole('button', { name: /관리/ }));
+    fireEvent.click(screen.getAllByTitle('불러오기')[0]);
+    const input = view.container.querySelector<HTMLInputElement>('#scenario-file-input')!;
+    Object.defineProperty(input, 'value', { value: 'selected.json', writable: true, configurable: true });
+    fireEvent.change(input, { target: { files: [new File(['{}'], 'scenario.json')] } });
+    expect(input.value).toBe('');
+    expect(alert).toHaveBeenCalledWith('파일을 읽거나 저장하는 중 오류가 발생했습니다.');
+    expect(alert).not.toHaveBeenCalledWith('시나리오 데이터를 성공적으로 불러왔습니다.');
+    expect(importing).not.toHaveBeenCalled();
+    expect(state.setActiveScenarioId).not.toHaveBeenCalled();
+    read.mockRestore();
+    alert.mockRestore();
+  });
   test('접힌 관리 메뉴에도 기능을 명확히 안내한다', () => {
     render(<ScenarioManager scenarioState={makeScenarioState()} />);
     expect(screen.getByRole('button', { name: '시나리오 관리' })).toHaveAttribute('aria-expanded', 'false');

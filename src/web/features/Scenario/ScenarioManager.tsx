@@ -201,6 +201,8 @@ export const ScenarioManager: React.FC<{
   const [importTargetId, setImportTargetId] = useState<string | null>(null);
   const modalRef = useRef<HTMLDivElement | null>(null);
   const mountedRef = useRef(false);
+  const selectionVersionRef = useRef(0);
+  useEffect(() => { selectionVersionRef.current += 1; }, [scenarioState.activeScenarioId]);
   useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
@@ -218,7 +220,16 @@ export const ScenarioManager: React.FC<{
     if (!file || !importTargetId) return;
 
     const input = e.target;
+    const selectionVersion = selectionVersionRef.current;
     const reader = new FileReader();
+    const handleReadFailure = () => {
+      input.value = '';
+      if (!mountedRef.current) return;
+      setImportTargetId(null);
+      alert('파일을 읽거나 저장하는 중 오류가 발생했습니다.');
+    };
+    reader.onerror = handleReadFailure;
+    reader.onabort = handleReadFailure;
     reader.onload = async (event) => {
       if (!mountedRef.current) return;
       input.value = '';
@@ -231,7 +242,9 @@ export const ScenarioManager: React.FC<{
         if (json && typeof json === 'object' && json.userProfile) {
           const saved = await scenarioState.importScenarioData(importTargetId, json);
           if (!mountedRef.current || !saved) return;
-          scenarioState.setActiveScenarioId(importTargetId);
+          if (selectionVersionRef.current === selectionVersion) {
+            scenarioState.setActiveScenarioId(importTargetId);
+          }
           alert('시나리오 데이터를 성공적으로 불러왔습니다.');
         } else {
           alert('올바른 시나리오 데이터 파일이 아닙니다.');
@@ -242,7 +255,11 @@ export const ScenarioManager: React.FC<{
         alert('파일을 읽거나 저장하는 중 오류가 발생했습니다.');
       }
     };
-    reader.readAsText(file);
+    try {
+      reader.readAsText(file);
+    } catch {
+      handleReadFailure();
+    }
   };
 
   const handleExportScenario = (e: React.MouseEvent, scenario: ScenarioModel) => {
@@ -481,7 +498,7 @@ export const ScenarioManager: React.FC<{
               id="active-scenario-select"
               className={styles.scenarioSelect}
               value={activeScenarioId ?? ''}
-              onChange={(event) => setActiveScenarioId(event.target.value)}
+              onChange={(event) => { selectionVersionRef.current += 1; setActiveScenarioId(event.target.value); }}
             >
               {scenarios.map((scenario) => (
                 <option key={scenario.id} value={scenario.id}>{scenario.name}</option>
@@ -580,7 +597,7 @@ export const ScenarioManager: React.FC<{
                 analysisIsCurrent={analysisIsCurrent}
                 analysisFailed={analysisFailed}
                 isDuplicateDisabled={scenarios.length >= MAX_SCENARIO_COUNT}
-                onSelect={() => setActiveScenarioId(s.id)}
+                onSelect={() => { selectionVersionRef.current += 1; setActiveScenarioId(s.id); }}
                 onToggleCompare={() => toggleCompareScenario(s.id)}
                 onRename={(newName) => handleRenameScenario(s.id, newName)}
                 onDuplicate={() => handleDuplicateScenario(s.id)}
