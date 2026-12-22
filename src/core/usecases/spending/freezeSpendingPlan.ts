@@ -1,5 +1,6 @@
 import { ReturnShockPath, SimulationParams, StrategySimulationResult } from '../../entities/types';
 import { SimulationEngine } from '../SimulationEngine';
+import type { EconomicStressWindow } from '../scenario/economicStressWindow';
 
 // 「평생 소비 최적화(max_sustainable)」 계획의 생활비를 **한 번만** 확정해 고정한다.
 //
@@ -65,9 +66,12 @@ export function freezeSpendingPlan(params: SimulationParams, engine: SimulationE
 export function runFrozenPlan(
   engine: SimulationEngine,
   plan: FrozenSpendingPlan,
-  returnPath?: ReturnShockPath
+  returnPath?: ReturnShockPath,
+  options?: { simulationStartYear: number; economicStress?: EconomicStressWindow },
 ): StrategySimulationResult {
-  return engine.runSingle(plan.params, returnPath);
+  return options
+    ? engine.runSingle(plan.params, returnPath, options.simulationStartYear, options.economicStress)
+    : engine.runSingle(plan.params, returnPath);
 }
 
 // 고정 계획의 params에 시나리오 변형(수익률 ±, 물가 ±, 은퇴시점 ±)을 얹는다.
