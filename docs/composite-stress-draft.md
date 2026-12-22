@@ -26,9 +26,19 @@ rejected. Stress years are inclusive, and price increases accumulate permanently
 Single-factor sensitivity and the legacy
 engine's real mode are unchanged.
 
-Known blocker: direct stressed real-mode engine calculations still use an additive
-real-return approximation, not exact nominal deflation. The focused legacy
-`SimulationEngine.economicStress.test.ts` deliberately exposes this discrepancy
-and still fails; this MVP rejects real-mode input rather than hiding it. Wider
-accounting, flows, tax, insurance, healthcare and UI remain unverified and
-unsupported. The existing plan must not be silently converted or rewritten.
+Known blocker: direct stressed real-mode engine calculations used an additive
+real-return approximation, not exact nominal deflation. They are now explicitly
+rejected, including when real mode is the default; non-stress legacy real-mode
+runs are unchanged. In a no-flow first-year example the approximation produced
+850,000,000 KRW instead of 900,000,000 / 1.05 = 857,142,857.14 KRW.
+The composite MVP uses separately run nominal projections and deflates them,
+but still rejects real-mode inputs rather than silently changing the plan.
+
+Realistic spending remains unsupported: the engine classifies all `KR_ETF` sales
+as capital-gains-tax-free, but the market identifier does not establish the actual
+fund's tax treatment. Before relaxing the guard, define explicit asset-level tax
+classification with authoritative review, then independently reconcile monthly
+cashflows, contribution timing, taxes, pensions, insurance, depletion, and nominal
+to real conversion against closed-form or hand-calculated fixtures. A nominal run
+alone does not validate those assumptions. No UI or production integration until
+those checks pass.

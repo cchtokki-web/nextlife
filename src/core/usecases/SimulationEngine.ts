@@ -856,6 +856,12 @@ export class LegacySimulationEngine implements SimulationEngineContract {
       withdrawalPlan
     } = params;
 
+    // The legacy real-mode approximation is not equivalent to nominal deflation.
+    // Never expose it as an exact economic-stress result; non-stress runs are unchanged.
+    if (economicStress !== undefined && inflationMode === 'real') {
+      throw new InvalidSimulationInputError('Real-mode economic stress is unsupported');
+    }
+
     // 세법 프로필 + 사용자 설정을 한 번만 확정해 전 계산 경로가 같은 것을 본다.
     // params.taxLawVersion이 계산에 실제로 도달하는 유일한 지점이다(taxContext.ts 주석 참고).
     const taxCtx = resolveTaxContext(taxSettings, params.taxLawVersion);
