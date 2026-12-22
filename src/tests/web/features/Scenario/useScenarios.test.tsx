@@ -713,6 +713,80 @@ describe('useScenarios — 로그인 사용자의 자동저장', () => {
 
   const putCalls = () => fetchCalls().filter(isScenarioPut);
 
+  test('후속 저장이 진행 중이면 먼저 끝난 저장이 성공을 표시하지 않는다', async () => {
+    const { result } = await loadedHook();
+    let finishFirst!: (r: Response) => void;
+    let finishSecond!: (r: Response) => void;
+    const first = new Promise<Response>(resolve => { finishFirst = resolve; });
+    const second = new Promise<Response>(resolve => { finishSecond = resolve; });
+    const base = globalThis.fetch;
+    let writes = 0;
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      if (url === '/api/scenarios/s1' && init?.method === 'PUT') return ++writes === 1 ? first : second;
+      return base(url, init);
+    }));
+    vi.useFakeTimers();
+    try {
+      act(() => result.current.handleUpdateActiveParams(prev => ({ ...prev, userProfile: { ...prev.userProfile, currentAge: 53 } })));
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+      act(() => result.current.handleUpdateActiveParams(prev => ({ ...prev, userProfile: { ...prev.userProfile, currentAge: 54 } })));
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+      await act(async () => { finishFirst({ ok: true } as Response); await first; });
+      expect(writes).toBe(2);
+      expect(result.current.saveStatus).toBe('saving');
+      await act(async () => { finishSecond({ ok: true } as Response); await second; });
+      expect(result.current.saveStatus).toBe('success');
+    } finally { vi.useRealTimers(); }
+  });
+
+  test('진행 중인 자동저장 뒤 가져오기를 순서대로 저장한다', async () => {
+    const { result } = await loadedHook();
+    let finish!: (r: Response) => void;
+    const first = new Promise<Response>(resolve => { finish = resolve; });
+    const base = globalThis.fetch;
+    let writes = 0;
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      if (url === '/api/scenarios/s1' && init?.method === 'PUT') {
+        writes++;
+        return writes === 1 ? first : Promise.resolve({ ok: true } as Response);
+      }
+      return base(url, init);
+    }));
+    vi.useFakeTimers();
+    try {
+      act(() => result.current.handleUpdateActiveParams(prev => ({ ...prev, userProfile: { ...prev.userProfile, currentAge: 53 } })));
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+      let importing!: Promise<void>;
+      act(() => { importing = result.current.handleUpdateScenarioData('s1', { ...initialParams, userProfile: { ...initialParams.userProfile, currentAge: 54 } }); });
+      await act(async () => { await Promise.resolve(); });
+      expect(writes).toBe(1);
+      await act(async () => { finish({ ok: true } as Response); await importing; });
+      expect(writes).toBe(2);
+    } finally { vi.useRealTimers(); }
+  });
+
+  test('비활성 시나리오의 저장 실패도 이탈을 경고한다', async () => {
+    signedIn();
+    localStorage.setItem(KEY_NAME, 'KEY123');
+    encryptData.mockResolvedValue(encrypted);
+    decryptData.mockResolvedValue(initialParams);
+    const base = mockFetch({ '/api/scenarios': { data: [
+      { id: 's1', name: 'a', isDefault: true, data: encrypted },
+      { id: 's2', name: 'b', isDefault: false, data: encrypted },
+    ], e2eeEnabled: true } });
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) =>
+      url === '/api/scenarios/s1' && init?.method === 'PUT'
+        ? Promise.resolve({ ok: false, status: 500 } as Response) : base(url, init)));
+    const { result } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+    act(() => result.current.handleUpdateActiveParams(prev => ({ ...prev, userProfile: { ...prev.userProfile, currentAge: 53 } })));
+    act(() => result.current.setActiveScenarioId('s2'));
+    await waitFor(() => expect(result.current.saveStatus).toBe('error'));
+    const event = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+  });
+
   test('디바운스 중 다른 시나리오로 전환해도 편집을 저장한다', async () => {
     signedIn();
     localStorage.setItem(KEY_NAME, 'KEY123');

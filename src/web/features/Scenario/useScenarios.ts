@@ -927,6 +927,20 @@ export function useScenarios() {
   const activeIdRef = useRef(activeScenarioId);
   useLayoutEffect(() => { activeIdRef.current = activeScenarioId; }, [activeScenarioId]);
   const saveQueueRef = useRef<Record<string, Promise<void>>>({});
+  const latestScenariosRef = useRef(scenarios);
+  useLayoutEffect(() => { latestScenariosRef.current = scenarios; }, [scenarios]);
+  const enqueueSave = (id: string, run: () => Promise<void>) => {
+    const previous = saveQueueRef.current[id];
+    const task = previous ? previous.then(run) : run();
+    saveQueueRef.current[id] = task;
+    void task.finally(() => {
+      if (saveQueueRef.current[id] === task) delete saveQueueRef.current[id];
+      const pending = Object.keys(saveQueueRef.current).length > 0;
+      const dirty = latestScenariosRef.current.some(s => JSON.stringify(s.data) !== lastSavedParamsRef.current[s.id]);
+      setSaveStatus(prev => prev === 'error' ? prev : pending || dirty ? 'saving' : 'success');
+    });
+    return task;
+  };
 
   // 발급 모달에 무엇을 보여 줄지. 발급이 진행 중이면 그것을, 아니면 "키는 있는데 백업이
   // 확인되지 않은" 상태를 보여 준다. 후자는 발급 도중 창을 닫았거나 이메일 전송이 실패한
@@ -966,7 +980,7 @@ export function useScenarios() {
           // 로컬 저장소에는 평문 폴백을 남기지 않는다(기기 탈취 시 평문 노출 방지).
           setSaveStatus('saving');
           const save = () => {
-            const previous = saveQueueRef.current[activeScenarioId];
+            if (currentDataStr === lastSavedParamsRef.current[activeScenarioId] && !saveQueueRef.current[activeScenarioId]) return;
             const run = async () => {
             try {
               const payloadToSave: EncryptedData = await encryptData(activeScenario.data, localKey, userId);
@@ -976,7 +990,6 @@ export function useScenarios() {
                 body: JSON.stringify({ data: payloadToSave }),
               });
               if (res.ok) {
-                setSaveStatus('success');
                 setLastSaved(new Date());
                 lastSavedParamsRef.current[activeScenarioId] = currentDataStr;
               } else {
@@ -987,11 +1000,7 @@ export function useScenarios() {
               setSaveStatus('error');
             }
             };
-            const task = previous ? previous.then(run) : run();
-            saveQueueRef.current[activeScenarioId] = task;
-            void task.finally(() => {
-              if (saveQueueRef.current[activeScenarioId] === task) delete saveQueueRef.current[activeScenarioId];
-            });
+            void enqueueSave(activeScenarioId, run);
           };
           let started = false;
           const timeoutId = setTimeout(() => { started = true; void save(); }, 1500);
@@ -1022,17 +1031,11 @@ export function useScenarios() {
       // 탈퇴 직후의 이동에는 경고하지 않는다. 여기서 "머무르기"를 누르면 사용자는 이미
       // 삭제된 계정 위에 살아 있는 쿠키로 남고, 그 상태의 요청 하나가 계정을 부활시킨다.
       if (unsavedGuardDisarmedRef.current) return;
-      if (isLoaded && activeScenarioId) {
-        const activeScenario = scenarios.find(s => s.id === activeScenarioId);
-        if (activeScenario) {
-          const currentDataStr = JSON.stringify(activeScenario.data);
-          const lastSavedDataStr = lastSavedParamsRef.current[activeScenario.id];
-          if (currentDataStr !== lastSavedDataStr) {
-            e.preventDefault();
-            e.returnValue = ''; // Required for Chrome/Firefox
-            return '';
-          }
-        }
+      if (isLoaded && (scenarios.some(s => JSON.stringify(s.data) !== lastSavedParamsRef.current[s.id])
+        || Object.keys(saveQueueRef.current).length > 0)) {
+        e.preventDefault();
+        e.returnValue = ''; // Required for Chrome/Firefox
+        return '';
       }
     };
 
@@ -1182,6 +1185,8 @@ export function useScenarios() {
         alert('보안키가 준비되지 않아 저장할 수 없습니다. 페이지를 새로고침해 주세요.');
         return;
       }
+      setSaveStatus('saving');
+      await enqueueSave(id, async () => {
       try {
         const payloadToSave: EncryptedData = await encryptData(newData, localKey, userId);
         const res = await fetch(`/api/scenarios/${id}`, {
@@ -1194,13 +1199,13 @@ export function useScenarios() {
         // 사라진 것을 다음 접속에야 안다(handleCreateScenario가 같은 이유로 res.ok를 먼저 본다).
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         lastSavedParamsRef.current[id] = JSON.stringify(newData);
-        setSaveStatus('success');
         setLastSaved(new Date());
       } catch (err) {
         console.error('Failed to save imported scenario data:', err);
         setSaveStatus('error');
         alert('가져온 시나리오를 저장하지 못했습니다. 화면의 내용은 아직 서버에 반영되지 않았습니다. 잠시 후 다시 시도해 주세요.');
       }
+      });
     } else {
       if (saveParams(newData)) {
         lastSavedParamsRef.current[id] = JSON.stringify(newData);
