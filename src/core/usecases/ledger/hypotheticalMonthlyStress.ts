@@ -1,5 +1,6 @@
 import { validateMonthlyFundingLots } from './monthlyFundingLots';
-import { compareNoSaleStress } from './noSaleStress';
+import { visit } from 'jsonc-parser';
+import { compareDerivedNoSaleStress } from './noSaleStress';
 
 /** Internal-only hypothetical comparison. All inputs, including lot classification and
  * source labels, are caller-declared assumptions, not verified facts or a plan mapping.
@@ -19,11 +20,22 @@ const gcd = (a: bigint, b: bigint): bigint => { while (b) [a, b] = [b, a % b]; r
 /** JSON string only: parse once, validate and freeze a separate funding snapshot.
  * Monthly nominal KRW; inflation updates before spending. Returns update opening
  * investment before contributions; half-up rounding to whole won. Any path requiring
- * a sale fails the entire comparison. Input and derived values have bounded ranges. */
+ * a sale fails the entire comparison. Initial balances and base spending are capped
+ * at 1e12; funding allocations and derived values are capped at MAX_SAFE_INTEGER. */
 export function compareHypotheticalMonthlyStress(json: string) {
   if (typeof json !== 'string' || json.length > 5_000_000) return fail();
   let parsed: unknown;
-  try { parsed = JSON.parse(json); } catch { return fail(); }
+  try {
+    const scopes: (Set<string> | null)[] = [];
+    const enter = (scope: Set<string> | null) => { if (scopes.length >= 32) fail(); scopes.push(scope); };
+    visit(json, {
+      onObjectBegin: () => enter(new Set()), onArrayBegin: () => enter(null),
+      onObjectEnd: () => { scopes.pop(); }, onArrayEnd: () => { scopes.pop(); },
+      onObjectProperty: name => { const keys = scopes[scopes.length - 1]; if (!keys) return fail(); if (keys.has(name)) fail(); keys.add(name); },
+      onError: () => fail(),
+    }, { disallowComments: true, allowTrailingComma: false });
+    parsed = JSON.parse(json);
+  } catch { return fail(); }
   const root = record(parsed, ['version','currency','taxableState','inflowClassification','openingInvestment','openingBasis','openingCash','monthlyBaseSpending','funding','baseline','stress']);
   if (root.version !== 'hypothetical-monthly-v1' || root.currency !== 'KRW' || root.taxableState !== 'no-taxable-events' || root.inflowClassification !== 'caller-declared-net') return fail();
   const openingInvestment = integer(root.openingInvestment, 0, 1e12), openingBasis = integer(root.openingBasis, 0, 1e12), openingCash = integer(root.openingCash, 0, 1e12), spending = integer(root.monthlyBaseSpending, 0, 1e12);
@@ -54,7 +66,7 @@ export function compareHypotheticalMonthlyStress(json: string) {
       const divisor = gcd(numerator, denominator); numerator /= divisor; denominator /= divisor;
       const indexedSpending = safe((BigInt(2) * BigInt(spending) * numerator + denominator) / (BigInt(2) * denominator));
       const p = { inflationBasisPoints: [0], returnBasisPoints: [rate.rate] };
-      const step = compareNoSaleStress({ version: 'no-sale-v1', currency: 'KRW', inflowClassification: 'caller-declared-net', contributionFunding: 'external', openingInvestment: investment, openingBasis: basis, openingCash: cash, monthlyAssetContribution: flows[i].contribution, monthlyNetCashInflow: flows[i].cash, monthlyBaseSpending: indexedSpending, baseline: p, stress: p }).baseline[0];
+      const step = compareDerivedNoSaleStress({ version: 'no-sale-v1', currency: 'KRW', inflowClassification: 'caller-declared-net', contributionFunding: 'external', openingInvestment: investment, openingBasis: basis, openingCash: cash, monthlyAssetContribution: flows[i].contribution, monthlyNetCashInflow: flows[i].cash, monthlyBaseSpending: indexedSpending, baseline: p, stress: p }).baseline[0];
       investment = step.closingInvestment; basis = step.closingBasis; cash = step.closingCash;
       return Object.freeze({ ...step, month: flows[i].month, inflationBasisPoints: rate.inflation, priceIndex: Object.freeze({ numerator: numerator.toString(), denominator: denominator.toString() }) });
     });

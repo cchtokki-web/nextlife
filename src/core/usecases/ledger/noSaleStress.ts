@@ -46,10 +46,19 @@ function gcd(a: bigint, b: bigint): bigint { while (b !== BigInt(0)) [a, b] = [b
  * spending. No sale, borrowing, tax calculation or basis writeoff is modeled. A zero
  * market value does not by itself establish tax disposition or extinguish basis. */
 export function compareNoSaleStress(input: NoSalePolicy) {
+  return compareNoSaleStressWithLimit(input, 1e12);
+}
+
+/** Internal composition for already-validated monthly snapshots; arithmetic remains safe-integer checked. */
+export function compareDerivedNoSaleStress(input: NoSalePolicy) {
+  return compareNoSaleStressWithLimit(input, Number.MAX_SAFE_INTEGER);
+}
+
+function compareNoSaleStressWithLimit(input: NoSalePolicy, limit: number) {
   const p = record(input, ['version','currency','inflowClassification','contributionFunding','openingInvestment','openingBasis','openingCash','monthlyAssetContribution','monthlyNetCashInflow','monthlyBaseSpending','baseline','stress']);
   if (p.version !== 'no-sale-v1' || p.currency !== 'KRW' || p.inflowClassification !== 'caller-declared-net' || p.contributionFunding !== 'external') fail();
   const names = ['openingInvestment','openingBasis','openingCash','monthlyAssetContribution','monthlyNetCashInflow','monthlyBaseSpending'] as const;
-  for (const name of names) if (typeof p[name] !== 'number' || !Number.isSafeInteger(p[name]) || (p[name] as number) < 0 || (p[name] as number) > 1e12) fail();
+  for (const name of names) if (typeof p[name] !== 'number' || !Number.isSafeInteger(p[name]) || (p[name] as number) < 0 || (p[name] as number) > limit) fail();
   const snapPath = (v: unknown) => {
     const path = record(v, ['inflationBasisPoints','returnBasisPoints']);
     const inflationBasisPoints = array(path.inflationBasisPoints, -9999), returnBasisPoints = array(path.returnBasisPoints, -10000);

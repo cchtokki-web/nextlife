@@ -13,6 +13,46 @@ const fixture = () => ({
 });
 const run = (x: unknown) => compareHypotheticalMonthlyStress(JSON.stringify(x));
 describe('hypothetical monthly comparison', () => {
+  it('rejects duplicate decoded keys in nested objects', () => {
+    const json = JSON.stringify(fixture()).replace('"amount":160', '"amount":1,"\\u0061mount":160');
+    expect(() => compareHypotheticalMonthlyStress(json)).toThrow();
+  });
+  it.each([
+    ['root', '"currency":"KRW"', '"currency":"KRW","currency":"KRW"'],
+    ['funding', '"currency":"KRW","months"', '"currency":"KRW","currency":"KRW","months"'],
+    ['path array', '"returnBasisPoints":0', '"returnBasisPoints":0,"returnBasisPoints":0'],
+  ])('rejects duplicate keys at %s', (_label, original, replacement) => {
+    const text = JSON.stringify(fixture());
+    expect(text).toContain(original);
+    expect(() => compareHypotheticalMonthlyStress(text.replace(original, replacement))).toThrow();
+  });
+  it('accepts valid whitespace, exponent numbers and key-like escaped strings', () => {
+    const x = fixture(); x.funding.months[0].lots[0].id = 'a"amount":160\\';
+    x.funding.months[0].allocations.forEach(a => { a.lotId = x.funding.months[0].lots[0].id; });
+    const text = JSON.stringify(x, null, 2).replace('"openingInvestment": 1000', '"openingInvestment": 1e3');
+    expect(compareHypotheticalMonthlyStress(text).baseline[0].closingInvestment).toBe(1100);
+  });
+  it('rejects oversized and excessively nested JSON', () => {
+    expect(() => compareHypotheticalMonthlyStress(' '.repeat(5_000_001))).toThrow();
+    const text = JSON.stringify(fixture()).replace('"funding":{', '"funding":' + '['.repeat(40) + '{').replace('},"baseline"', '}' + ']'.repeat(40) + ',"baseline"');
+    expect(() => compareHypotheticalMonthlyStress(text)).toThrow();
+  });
+  it('allows a safe derived investment above the external opening limit', () => {
+    const x = fixture(); x.openingInvestment = 1e12; x.openingBasis = 0;
+    x.baseline[0].returnBasisPoints = 10000;
+    const result = run(x);
+    expect(result.baseline[0].closingInvestment).toBe(2e12 + 100);
+    expect(result.baseline[1].closingInvestment).toBe(2e12 + 200);
+  });
+  it('rejects external openings above the declared limit and unsafe derived growth', () => {
+    const x = fixture(); x.openingInvestment = 1e12 + 1;
+    expect(() => run(x)).toThrow();
+    x.openingInvestment = 1e12;
+    x.baseline.forEach(p => { p.returnBasisPoints = 100000; });
+    x.funding.months[0].lots[0].amount = Number.MAX_SAFE_INTEGER;
+    x.funding.months[0].allocations[1].amount = Number.MAX_SAFE_INTEGER - 50;
+    expect(() => run(x)).toThrow();
+  });
   it('uses only allocated funding in independent whole-won two-month comparison', () => {
     const result = run(fixture());
     expect(result.assumptionsLabel).toBe('caller-declared assumptions');
