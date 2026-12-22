@@ -717,6 +717,7 @@ export default function Home() {
           <section className={styles.rightColumn}>
             {analysisIsCurrent ? (
               <DashboardSection
+                scenarioId={activeScenarioId}
                 params={analysis.effective.params}
                 result={analysis.result}
                 compareResults={analysis.compareResults}

@@ -1,6 +1,6 @@
-import { describe, test, expect, vi } from 'vitest';
+import { afterEach, describe, test, expect, vi } from 'vitest';
 import { initialParams } from '@/infrastructure/storage/localStore';
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { act, render, screen, fireEvent, within } from '@testing-library/react';
 import { DashboardSection } from '@/web/features/Dashboard/DashboardSection';
 import {
   CompleteWithdrawalPlan,
@@ -111,6 +111,104 @@ const recommendation: StrategyRecommendation = {
 const planFact = (label: string): string =>
   within(screen.getByLabelText('현재 계획')).getByText(label).closest('div')!
     .querySelector('dd')!.textContent!;
+
+describe('DashboardSection - 은퇴 1년 연기 미리보기', () => {
+  class PreviewWorker {
+    static last: PreviewWorker | undefined;
+    onmessage: ((event: MessageEvent) => void) | null = null;
+    postMessage = vi.fn();
+    terminate = vi.fn();
+    constructor() { PreviewWorker.last = this; }
+  }
+
+  afterEach(() => {
+    PreviewWorker.last = undefined;
+    vi.unstubAllGlobals();
+  });
+
+  test('현재 진단에서 요청할 때만 연기안을 나란히 표시하고 원본에 적용하지 않는다', () => {
+    vi.stubGlobal('Worker', PreviewWorker);
+    const apply = vi.fn();
+    const before = structuredClone(params);
+    render(<DashboardSection params={params} result={{ ...result, calculatedTargetSpending: 2_500_000 }}
+      goalChangeParams={params} onApplyGoalChange={apply} onUndoGoalChange={vi.fn()} onConfirmGoalChange={vi.fn()} />);
+    const diagnosis = within(screen.getByRole('region', { name: '현재 계획 분석' }));
+    const summary = within(diagnosis.getByRole('table', { name: '월 생활비 비교' }));
+    expect(summary.getByRole('row', { name: '목표 월 생활비 300만원' })).toBeInTheDocument();
+    expect(summary.getByRole('row', { name: '계산상 지속 가능액 250만원' })).toBeInTheDocument();
+    expect(summary.getByRole('row', { name: '목표와의 차이 50만원 부족' })).toBeInTheDocument();
+    expect(PreviewWorker.last).toBeUndefined();
+
+    fireEvent.click(diagnosis.getByRole('button', { name: '1년 더 일하면?' }));
+    expect(diagnosis.getByRole('status')).toHaveTextContent('비교 계산 중');
+    act(() => PreviewWorker.last?.onmessage?.({ data: { kind: 'done', sustainableMonthly: 3_400_000 } } as MessageEvent));
+    expect(summary.getByRole('columnheader', { name: '1년 연기' })).toBeInTheDocument();
+    expect(summary.getByRole('row', { name: '은퇴 나이 60세 61세' })).toBeInTheDocument();
+    expect(summary.getByRole('row', { name: '목표 월 생활비 300만원 300만원' })).toBeInTheDocument();
+    expect(summary.getByRole('row', { name: '계산상 지속 가능액 250만원 340만원' })).toBeInTheDocument();
+    expect(summary.getByRole('row', { name: '목표와의 차이 50만원 부족 40만원 여유' })).toBeInTheDocument();
+    expect(diagnosis.getByText(/원본 계획은 수정하거나 저장하지 않습니다/)).toBeInTheDocument();
+    expect(apply).not.toHaveBeenCalled();
+    expect(params).toEqual(before);
+  });
+
+  test('기대수명 전 마지막 은퇴 나이에서는 연기를 막고 이유를 표시한다', () => {
+    vi.stubGlobal('Worker', PreviewWorker);
+    const atLimit = { ...params, userProfile: { ...params.userProfile, retirementAge: 89 } };
+    render(<DashboardSection params={atLimit} result={{ ...result, calculatedTargetSpending: 2_500_000 }} />);
+    expect(screen.getByRole('button', { name: '1년 더 일하면?' })).toBeDisabled();
+    expect(screen.getByText('은퇴 나이는 기대수명보다 낮아야 하므로 1년 연기할 수 없습니다.')).toBeInTheDocument();
+    expect(PreviewWorker.last).toBeUndefined();
+  });
+
+  test('이미 지난 은퇴 나이는 1년 더 일하는 비교로 제시하지 않는다', () => {
+    vi.stubGlobal('Worker', PreviewWorker);
+    const retired = { ...params, userProfile: { ...params.userProfile, currentAge: 65, retirementAge: 60 } };
+    render(<DashboardSection params={retired} result={{ ...result, calculatedTargetSpending: 2_500_000 }} />);
+    expect(screen.getByRole('button', { name: '1년 더 일하면?' })).toBeDisabled();
+    expect(screen.getByText('이미 지난 은퇴 나이는 1년 연기해 비교할 수 없습니다.')).toBeInTheDocument();
+    expect(PreviewWorker.last).toBeUndefined();
+  });
+
+  test('작업자 오류를 알리고 다시 계산할 수 있다', () => {
+    vi.stubGlobal('Worker', PreviewWorker);
+    render(<DashboardSection params={params} result={{ ...result, calculatedTargetSpending: 2_500_000 }} />);
+    fireEvent.click(screen.getByRole('button', { name: '1년 더 일하면?' }));
+    const failed = PreviewWorker.last!;
+    act(() => failed.onmessage?.({ data: { kind: 'error' } } as MessageEvent));
+    expect(failed.terminate).toHaveBeenCalledOnce();
+    expect(screen.getByRole('alert')).toHaveTextContent('비교 계산을 완료하지 못했습니다');
+    fireEvent.click(screen.getByRole('button', { name: '비교 다시 계산' }));
+    expect(PreviewWorker.last).not.toBe(failed);
+    expect(screen.getByRole('status')).toHaveTextContent('비교 계산 중');
+  });
+
+  test('입력이 바뀌면 진행 중인 비교를 폐기하고 늦은 응답을 무시한다', () => {
+    vi.stubGlobal('Worker', PreviewWorker);
+    const current = { ...result, calculatedTargetSpending: 2_500_000 };
+    const { rerender } = render(<DashboardSection params={params} result={current} />);
+    fireEvent.click(screen.getByRole('button', { name: '1년 더 일하면?' }));
+    const old = PreviewWorker.last!;
+    rerender(<DashboardSection params={{ ...params, userProfile: { ...params.userProfile, retirementAge: 61 } }} result={current} />);
+    expect(old.terminate).toHaveBeenCalledOnce();
+    act(() => old.onmessage?.({ data: { kind: 'done', sustainableMonthly: 3_400_000 } } as MessageEvent));
+    expect(screen.queryByRole('columnheader', { name: '1년 연기' })).not.toBeInTheDocument();
+  });
+
+  test('입력이 같은 다른 시나리오로 전환하면 이전 비교 요청을 폐기한다', () => {
+    vi.stubGlobal('Worker', PreviewWorker);
+    const current = { ...result, calculatedTargetSpending: 2_500_000 };
+    const { rerender } = render(<DashboardSection scenarioId="first" params={params} result={current} />);
+    fireEvent.click(screen.getByRole('button', { name: '1년 더 일하면?' }));
+    const old = PreviewWorker.last!;
+
+    rerender(<DashboardSection scenarioId="second" params={params} result={current} />);
+    expect(old.terminate).toHaveBeenCalledOnce();
+    expect(screen.queryByText('비교 계산 중…')).not.toBeInTheDocument();
+    act(() => old.onmessage?.({ data: { kind: 'done', sustainableMonthly: 3_400_000 } } as MessageEvent));
+    expect(screen.queryByRole('columnheader', { name: '1년 연기' })).not.toBeInTheDocument();
+  });
+});
 
 describe('DashboardSection - IA 순서', () => {
   test('현재 계획 분석을 표시하고 자동 추천 영역은 표시하지 않는다', () => {
