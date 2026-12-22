@@ -25,7 +25,7 @@ export function assessCompositeStressAvailability(plan: SimulationParams) {
     return { available: false as const, inputCompatible: false, reasons };
   }
   const plain = (value: unknown): value is Record<string, unknown> =>
-    value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype;
+    value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === null;
   const checkKeys = (value: unknown, allowed: readonly string[], path: string) => {
     if (!plain(value)) {
       add('INVALID_OBJECT', path, 'Expected a plain object with no inherited fields.');

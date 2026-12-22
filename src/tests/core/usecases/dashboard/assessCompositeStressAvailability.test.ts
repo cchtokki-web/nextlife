@@ -84,6 +84,22 @@ test.each(['plan', 'asset', 'index'] as const)('rejects %s accessor without invo
   expect(calls).toBe(0);
 });
 
+test('ignores an inherited optional getter on Object.prototype', () => {
+  const plan = structuredClone(supported);
+  let calls = 0;
+  Object.defineProperty(Object.prototype, 'isaAccounts', { configurable: true, get() { calls++; return []; } });
+  try {
+    expect(assessCompositeStressAvailability(plan).inputCompatible).toBe(true);
+    expect(calls).toBe(0);
+  } finally { delete (Object.prototype as Record<string, unknown>).isaAccounts; }
+});
+
+test('null-prototype input records remain unsupported', () => {
+  const plan = structuredClone(supported);
+  Object.setPrototypeOf(plan, null);
+  expect(assessCompositeStressAvailability(plan).inputCompatible).toBe(false);
+});
+
 test('proxy trap errors fail closed', () => {
   const plan = new Proxy(structuredClone(supported), { ownKeys() { throw Error('trap'); } });
   expect(assessCompositeStressAvailability(plan).inputCompatible).toBe(false);

@@ -36,6 +36,28 @@ test('rejects an accessor before calling the engine', () => {
   expect(calls).toBe(0);
 });
 
+test('calculation gate ignores inherited optional getters before reaching the engine', () => {
+  const p = structuredClone(plan);
+  let calls = 0;
+  const engine = new SimulationEngine();
+  engine.runSingle = () => { throw Error('engine reached'); };
+  Object.defineProperty(Object.prototype, 'isaAccounts', { configurable: true, get() { calls++; throw Error('getter'); } });
+  try {
+    expect(() => computeCompositeStress(p, engine)).toThrow('engine reached');
+    expect(calls).toBe(0);
+  } finally { delete (Object.prototype as Record<string, unknown>).isaAccounts; }
+});
+
+test('rejects an own optional getter before calling the engine', () => {
+  const p = structuredClone(plan);
+  let calls = 0;
+  Object.defineProperty(p, 'isaAccounts', { get() { calls++; return []; } });
+  const engine = new SimulationEngine();
+  engine.runSingle = () => { throw Error('engine called'); };
+  expect(() => computeCompositeStress(p, engine)).toThrow('Unsupported composite stress input');
+  expect(calls).toBe(0);
+});
+
 test('rejects proxy trap failures before calling the engine', () => {
   const p = new Proxy(structuredClone(plan), { getOwnPropertyDescriptor() { throw Error('trap'); } });
   const engine = new SimulationEngine();

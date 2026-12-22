@@ -14,7 +14,7 @@ export function computeCompositeStress(plan: SimulationParams, engine: Simulatio
     fail();
   }
   const keys = (value: object, allowed: string[]) => {
-    if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype ||
+    if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== null ||
         Reflect.ownKeys(value).some((key) => typeof key !== 'string' || !allowed.includes(key))) fail();
   };
   if (!plan || typeof plan !== 'object' || !plan.userProfile || !Array.isArray(plan.assets)) fail();
