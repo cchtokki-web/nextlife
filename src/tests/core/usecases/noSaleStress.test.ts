@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { compareNoSaleStress } from '@/core/usecases/ledger/noSaleStress';
 
 const fixture = {
-  version: 'no-sale-v1', currency: 'KRW', inflowClassification: 'verified-net', contributionFunding: 'external',
+  version: 'no-sale-v1', currency: 'KRW', inflowClassification: 'caller-declared-net', contributionFunding: 'external',
   openingInvestment: 1000, openingBasis: 1000, openingCash: 30,
   monthlyAssetContribution: 100, monthlyNetCashInflow: 50, monthlyBaseSpending: 50,
   baseline: { inflationBasisPoints: [0, 0], returnBasisPoints: [0, 0] },
@@ -39,10 +39,17 @@ describe('internal no-sale stress ledger', () => {
     expect(() => compareNoSaleStress({ ...fixture, stress: bad })).toThrow('Unsupported or unsafe');
   });
 
-  it('rejects unclassified income, unknown transactions and invalid paths', () => {
+  it('does not infer duplicate funding from equal amounts', () => {
+    const result = compareNoSaleStress({ ...fixture, monthlyAssetContribution: 50, monthlyNetCashInflow: 50 });
+    expect(result.baseline[0]).toMatchObject({ assetContribution: 50, netCashInflow: 50 });
+  });
+
+  it('rejects legacy verified claims, cross-funding, unknown transactions and invalid paths', () => {
     for (const input of [
+      { ...fixture, inflowClassification: 'verified-net' },
       { ...fixture, inflowClassification: 'gross' },
       { ...fixture, contributionFunding: 'cash' },
+      { ...fixture, contributionFunding: 'net-cash-inflow' },
       { ...fixture, incomeTax: 0 },
       { ...fixture, inflowClassification: undefined },
       { ...fixture, stress: { ...fixture.stress, returnBasisPoints: [-10001, 0] } },

@@ -1,8 +1,12 @@
-/** Internal arithmetic only; not an adapter for plans, a tax calculation, or investment advice. */
+/** Internal hypothetical arithmetic only; not an actual-plan adapter, tax calculation, or advice.
+ * The caller declares net inflow and external contribution funding; neither is verified.
+ * Contributions may overlap the cash inflow and be double counted. No provenance is
+ * available to detect overlap: callers must ensure distinct funding. Cash-funded or
+ * other cross-funded contributions are unsupported and must not be supplied as external. */
 type Path = { readonly inflationBasisPoints: readonly number[]; readonly returnBasisPoints: readonly number[] };
 export type NoSalePolicy = {
   readonly version: 'no-sale-v1'; readonly currency: 'KRW';
-  readonly inflowClassification: 'verified-net'; readonly contributionFunding: 'external';
+  readonly inflowClassification: 'caller-declared-net'; readonly contributionFunding: 'external';
   readonly openingInvestment: number; readonly openingBasis: number; readonly openingCash: number;
   readonly monthlyAssetContribution: number; readonly monthlyNetCashInflow: number; readonly monthlyBaseSpending: number;
   readonly baseline: Path; readonly stress: Path;
@@ -43,7 +47,7 @@ function gcd(a: bigint, b: bigint): bigint { while (b !== BigInt(0)) [a, b] = [b
  * market value does not by itself establish tax disposition or extinguish basis. */
 export function compareNoSaleStress(input: NoSalePolicy) {
   const p = record(input, ['version','currency','inflowClassification','contributionFunding','openingInvestment','openingBasis','openingCash','monthlyAssetContribution','monthlyNetCashInflow','monthlyBaseSpending','baseline','stress']);
-  if (p.version !== 'no-sale-v1' || p.currency !== 'KRW' || p.inflowClassification !== 'verified-net' || p.contributionFunding !== 'external') fail();
+  if (p.version !== 'no-sale-v1' || p.currency !== 'KRW' || p.inflowClassification !== 'caller-declared-net' || p.contributionFunding !== 'external') fail();
   const names = ['openingInvestment','openingBasis','openingCash','monthlyAssetContribution','monthlyNetCashInflow','monthlyBaseSpending'] as const;
   for (const name of names) if (typeof p[name] !== 'number' || !Number.isSafeInteger(p[name]) || (p[name] as number) < 0 || (p[name] as number) > 1e12) fail();
   const snapPath = (v: unknown) => {
