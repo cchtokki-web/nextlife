@@ -127,7 +127,20 @@ export function assessPlanInventory(params: SimulationParams, version: string): 
     });
     const pension = read(params, 'nationalPension', 'nationalPension');
     if (pension !== undefined) {
-      const value = amount(pension, 'expectedMonthlyAmount', 'nationalPension.expectedMonthlyAmount');
+      // Currency is implicit KRW in the type, but a malformed runtime object may
+      // explicitly contradict it. Inspect only an own data property, as elsewhere.
+      let supported = true;
+      if (pension !== null && typeof pension === 'object') {
+        const descriptor = Object.getOwnPropertyDescriptor(pension, 'currency');
+        if (descriptor && !('value' in descriptor)) {
+          add('invalid_field', 'nationalPension.currency');
+          supported = false;
+        } else if (descriptor && descriptor.value !== undefined && descriptor.value !== 'KRW') {
+          add(descriptor.value === 'USD' ? 'unsupported_currency' : 'invalid_field', 'nationalPension.currency');
+          supported = false;
+        }
+      }
+      const value = amount(pension, 'expectedMonthlyAmount', 'nationalPension.expectedMonthlyAmount', false, supported);
       if (value !== undefined && value > 0) add('income_period_unknown', 'nationalPension.expectedMonthlyAmount');
       add('pension_timing_unknown', 'nationalPension');
     }

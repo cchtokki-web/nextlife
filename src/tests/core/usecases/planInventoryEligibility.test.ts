@@ -101,6 +101,59 @@ describe('real plan transaction inventory eligibility v1', () => {
     expect(result.assumptions.some(a => ['assets[0].averagePrice', 'otherIncomes[0].monthlyAmount'].includes(a.path))).toBe(false);
   });
 
+  it('rejects a conflicting national pension currency without assuming its amount', () => {
+    const plan = structuredClone(initialParams);
+    Object.assign(plan.nationalPension, { currency: 'USD' });
+    const result = assessPlanInventory(plan, 'plan-inventory-v1');
+    expect(result.blockers).toContainEqual({ code: 'unsupported_currency', path: 'nationalPension.currency' });
+    expect(result.assumptions.some(a => a.path === 'nationalPension.expectedMonthlyAmount')).toBe(false);
+    expect(result.blockers).toContainEqual({ code: 'income_period_unknown', path: 'nationalPension.expectedMonthlyAmount' });
+  });
+
+  it('preserves implicit KRW for missing or undefined currency and accepts explicit KRW', () => {
+    const baseline = structuredClone(initialParams);
+    const expected = assessPlanInventory(baseline, 'plan-inventory-v1');
+    for (const currency of [undefined, 'KRW']) {
+      const plan = structuredClone(initialParams);
+      Object.assign(plan.nationalPension, { currency });
+      expect(assessPlanInventory(plan, 'plan-inventory-v1')).toEqual(expected);
+    }
+    expect(expected.assumptions.some(a => a.path === 'nationalPension.expectedMonthlyAmount')).toBe(true);
+  });
+
+  it.each([null, 'EUR', 42])('rejects invalid national pension currency %s', currency => {
+    const plan = structuredClone(initialParams);
+    Object.assign(plan.nationalPension, { currency });
+    const result = assessPlanInventory(plan, 'plan-inventory-v1');
+    expect(result.blockers).toContainEqual({ code: 'invalid_field', path: 'nationalPension.currency' });
+    expect(result.assumptions.some(a => a.path === 'nationalPension.expectedMonthlyAmount')).toBe(false);
+  });
+
+  it('rejects a pension currency accessor without executing it', () => {
+    const plan = structuredClone(initialParams);
+    let calls = 0;
+    Object.defineProperty(plan.nationalPension, 'currency', { get() { calls++; return 'KRW'; } });
+    const result = assessPlanInventory(plan, 'plan-inventory-v1');
+    expect(calls).toBe(0);
+    expect(result.blockers).toContainEqual({ code: 'invalid_field', path: 'nationalPension.currency' });
+    expect(result.assumptions.some(a => a.path === 'nationalPension.expectedMonthlyAmount')).toBe(false);
+  });
+
+  it('discards all assumptions if the pension currency proxy trap throws', () => {
+    const plan = structuredClone(initialParams);
+    let calls = 0;
+    plan.nationalPension = new Proxy(plan.nationalPension, {
+      getOwnPropertyDescriptor(target, key) {
+        if (key === 'currency') { calls++; throw Error('trap'); }
+        return Reflect.getOwnPropertyDescriptor(target, key);
+      },
+    });
+    const result = assessPlanInventory(plan, 'plan-inventory-v1');
+    expect(calls).toBe(1);
+    expect(result.assumptions).toEqual([]);
+    expect(result.blockers).toContainEqual({ code: 'invalid_input', path: 'plan' });
+  });
+
   it('discards partial assumptions when a proxy reflection trap throws', () => {
     const plan = structuredClone(initialParams);
     let calls = 0;
