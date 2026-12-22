@@ -437,6 +437,78 @@ describe('useScenarios — 로그인', () => {
     expect(event.defaultPrevented).toBe(true);
   });
 
+  test('an identity switch must not expose the previous account while the new account is loading', async () => {
+    signedIn();
+    localStorage.setItem(KEY_NAME, 'KEY123');
+    localStorage.setItem('nextlife_e2ee_key_user-2', 'KEY123');
+    const secret = { ...initialParams, userProfile: { ...initialParams.userProfile, currentAge: 73 } };
+    decryptData.mockResolvedValue(secret);
+    let resolveSecond!: (response: Response) => void;
+    let reads = 0;
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      if (url === '/api/scenarios' && !init?.method) {
+        reads++;
+        if (reads > 1) return new Promise<Response>(resolve => { resolveSecond = resolve; });
+        return Promise.resolve({ ok: true, json: async () => ({ data: [{ id: 's1', name: 'A private', isDefault: true, data: encrypted }] }) } as Response);
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ success: true }) } as Response);
+    }));
+    const { result, rerender } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.activeParams.userProfile.currentAge).toBe(73));
+    act(() => {
+      sessionState.data = { user: { id: 'user-2' } };
+      rerender();
+    });
+    expect(result.current.activeParams.userProfile.currentAge).not.toBe(73);
+    expect(result.current.scenarios.some(s => s.id === 's1')).toBe(false);
+    if (resolveSecond) await act(async () => { resolveSecond({ ok: true, json: async () => ({ data: [] }) } as Response); });
+  });
+
+  test('a late list response from the previous account is ignored', async () => {
+    signedIn();
+    localStorage.setItem(KEY_NAME, 'KEY123');
+    localStorage.setItem('nextlife_e2ee_key_user-2', 'KEY123');
+    let resolveA!: (response: Response) => void;
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      if (url === '/api/scenarios' && !init?.method) {
+        if ((sessionState.data as { user: { id: string } }).user.id === USER_ID) {
+          return new Promise<Response>(resolve => { resolveA = resolve; });
+        }
+        return Promise.resolve({ ok: true, json: async () => ({ data: [{ id: 'account-b', name: 'B', isDefault: true, data: encrypted }] }) } as Response);
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ success: true }) } as Response);
+    }));
+    decryptData.mockResolvedValue(initialParams);
+    const { result, rerender } = renderHook(() => useScenarios());
+    await waitFor(() => expect(resolveA).toBeDefined());
+    act(() => { sessionState.data = { user: { id: 'user-2' } }; rerender(); });
+    await waitFor(() => expect(result.current.scenarios.some(s => s.id === 'account-b')).toBe(true));
+    await act(async () => { resolveA({ ok: true, json: async () => ({ data: [{ id: 'account-a', name: 'A', isDefault: true, data: encrypted }] }) } as Response); });
+    expect(result.current.scenarios.map(s => s.id)).toEqual(['account-b']);
+  });
+
+  test('a stale decrypted load cannot replace the new account after switching identities', async () => {
+    signedIn();
+    localStorage.setItem(KEY_NAME, 'KEY123');
+    localStorage.setItem('nextlife_e2ee_key_user-2', 'KEY123');
+    let resolveA!: (value: SimulationParams) => void;
+    decryptData.mockImplementation((_payload: unknown, _key: string, userId: string) =>
+      userId === USER_ID ? new Promise(resolve => { resolveA = resolve; }) : Promise.resolve(initialParams));
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      if (url === '/api/scenarios' && !init?.method) {
+        const id = (sessionState.data as { user: { id: string } }).user.id === USER_ID ? 'account-a' : 'account-b';
+        return Promise.resolve({ ok: true, json: async () => ({ data: [{ id, name: id, isDefault: true, data: encrypted }] }) } as Response);
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ success: true }) } as Response);
+    }));
+    const { result, rerender } = renderHook(() => useScenarios());
+    await waitFor(() => expect(resolveA).toBeDefined());
+    act(() => { sessionState.data = { user: { id: 'user-2' } }; rerender(); });
+    await act(async () => { resolveA({ ...initialParams, userProfile: { ...initialParams.userProfile, currentAge: 73 } }); });
+    expect(result.current.scenarios.some(s => s.id === 'account-a')).toBe(false);
+    expect(result.current.activeParams.userProfile.currentAge).not.toBe(73);
+  });
+
   test('pending plaintext migration finishes before a newer import writes', async () => {
     signedIn();
     localStorage.setItem(KEY_NAME, 'KEY123');

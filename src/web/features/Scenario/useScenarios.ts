@@ -410,9 +410,38 @@ export function useScenarios() {
 
   // 이번에 불러와야 할 대상을 식별하는 키. 아래 로딩 이펙트의 의존성과 정확히 같은 값으로
   // 만들어야 한다 — 어긋나면 이펙트는 다시 도는데 isLoaded는 true로 남거나 그 반대가 된다.
-  const loadRequestKey = `${status}:${localKey ?? ''}:${retryCount}`;
+  const identityKey = `${status}:${session?.user?.id ?? ''}`;
+  const [stateIdentity, setStateIdentity] = useState(identityKey);
+  const identityMatches = stateIdentity === identityKey;
+  const currentIdentityRef = useRef(identityKey);
+  const identityGenerationRef = useRef(0);
+  useLayoutEffect(() => {
+    if (currentIdentityRef.current !== identityKey) identityGenerationRef.current++;
+    currentIdentityRef.current = identityKey;
+  }, [identityKey]);
+  const loadRequestKey = `${identityKey}:${localKey ?? ''}:${retryCount}`;
   const isLoaded = loadedRequestKey === loadRequestKey;
   const loadError = loadErrorState?.key === loadRequestKey ? loadErrorState.message : null;
+
+  useEffect(() => {
+    if (identityMatches) return;
+    // Clear account-bound state after synchronous public masking on identity change.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setScenarios([]);
+    setLoadedRequestKey(null);
+    setActiveScenarioIdState(null);
+    setCompareScenarioIds([]);
+    setNeedsKeyRestore(false);
+    setRestoreUnverifiable(false);
+    setRestoreError(null);
+    setKeyIssuance(null);
+    setSaveStatus('idle');
+    setLastSaved(null);
+    lastSavedParamsRef.current = {};
+    corruptedScenarioIdsRef.current.clear();
+    migrationConflictsRef.current.clear();
+    setStateIdentity(identityKey);
+  }, [identityKey, identityMatches]);
 
   // 선택은 계산 결과를 바꾸는 사용자 의도이므로 새로고침 뒤에도, 다시 로그인한 뒤에도 유지한다.
   //
@@ -508,6 +537,9 @@ export function useScenarios() {
   const handleCreateScenario = async (
     name: string, data: SimulationParams, isDefault = false, overrideKey?: string,
   ): Promise<ScenarioModel | null> => {
+    const generation = identityGenerationRef.current;
+    const isCurrentIdentity = () => identityMatches && currentIdentityRef.current === identityKey && identityGenerationRef.current === generation;
+    if (!isCurrentIdentity()) return null;
     if (!isDefault && scenarios.length >= MAX_SCENARIO_COUNT) {
       alert(`시나리오는 최대 ${MAX_SCENARIO_COUNT}개까지만 생성할 수 있습니다.`);
       return null;
@@ -530,6 +562,7 @@ export function useScenarios() {
       }
       try {
         const payloadToSave: EncryptedData = await encryptData(data, keyToUse, userId);
+        if (!isCurrentIdentity()) return null;
         const res = await fetch('/api/scenarios', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -543,6 +576,7 @@ export function useScenarios() {
           throw new Error(`시나리오를 만들지 못했습니다 (HTTP ${res.status})`);
         }
         const { data: newScenario } = await res.json();
+        if (!isCurrentIdentity()) return null;
         if (newScenario) {
           // 서버가 반환한 payload는 방금 우리가 암호화해서 보낸 것과 동일하므로, 복호화에
           // 실패해도 암호문 blob을 그대로 SimulationParams 자리에 남기지 않고 원본 평문(data)으로
@@ -551,7 +585,9 @@ export function useScenarios() {
           if (isEncryptedPayload(newScenario.data)) {
             try {
               decryptedData = await decryptData<SimulationParams>(newScenario.data, keyToUse, userId);
+              if (!isCurrentIdentity()) return null;
             } catch (err) {
+              if (!isCurrentIdentity()) return null;
               console.error('Failed to decrypt created scenario:', err);
               decryptedData = data;
               setNeedsKeyRestore(true);
@@ -573,6 +609,7 @@ export function useScenarios() {
         }
         return null;
       } catch (err) {
+        if (!isCurrentIdentity()) return null;
         console.error('Failed to create scenario:', err);
         // 조용히 넘어가면 사용자는 저장되고 있다고 믿은 채 계속 입력한다.
         setSaveStatus('error');
@@ -647,7 +684,7 @@ export function useScenarios() {
   // 컴파일러가 막는다(react-hooks/refs). 즉 setState만의 문제가 아니라 이 초기화가 본질적으로
   // 부수 효과를 포함한다 — 이펙트가 제자리다.
   useEffect(() => {
-    if (status !== 'unauthenticated' || isLoaded) return;
+    if (!identityMatches || status !== 'unauthenticated' || isLoaded) return;
     const loaded = loadParams();
     const migrated = migrateParams(loaded || initialParams, etfTickers);
     lastSavedParamsRef.current['local-default'] = JSON.stringify(migrated);
@@ -669,7 +706,7 @@ export function useScenarios() {
     // etfTickers/loadRequestKey are intentionally captured for this one-shot hydration;
     // later ticker normalization has its own guarded migration path above.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [status, isLoaded]);
+  }, [status, isLoaded, identityMatches]);
 
   // 개발용 가상 계정은 매번 보안키를 입력하거나 이메일을 확인하지 않도록 고정된 개발 키를 쓴다.
   // 이미 브라우저에 키가 있으면 기존 개발 데이터 복호화를 위해 그대로 유지한다.
@@ -691,6 +728,11 @@ export function useScenarios() {
   // Fetch scenarios when logged in
   useEffect(() => {
     const userId = session?.user?.id;
+    let cancelled = false;
+    const generation = identityGenerationRef.current;
+    const isSameIdentity = () => currentIdentityRef.current === identityKey && identityGenerationRef.current === generation;
+    const isCurrent = () => !cancelled && isSameIdentity();
+    if (!identityMatches) return;
     // isLoaded를 가드와 의존성에 함께 둔다(바로 위 비로그인 이펙트와 같은 형태).
     //
     // 이게 없으면 handleRestoreKey가 요청 키를 무효화해도 이 이펙트를 다시 돌릴 방법이 없다.
@@ -714,12 +756,14 @@ export function useScenarios() {
       // Helper for retrying fetches (helps with NextJS rebuild/compilation delay)
       const fetchWithRetry = async (url: string, retries = 3, delay = 1500): Promise<ScenarioListResponse> => {
         try {
+          if (!isCurrent()) throw new Error('Stale scenario load');
           const res = await fetch(url);
           if (!res.ok) {
             throw new ScenarioRequestError(res.status);
           }
           return await res.json();
         } catch (err) {
+          if (!isCurrent()) throw err;
           // 401은 일시적인 서버 장애가 아니다. 특히 탈퇴 직후에는 DB의 User 행은 지워졌지만
           // JWT 쿠키가 브라우저에 잠시 남을 수 있다. 같은 요청을 반복해도 성공하지 않으므로
           // 재시도하지 않고 바깥에서 세션을 정리한다.
@@ -737,6 +781,7 @@ export function useScenarios() {
 
       fetchWithRetry('/api/scenarios')
         .then(({ data, e2eeEnabled, lastActiveScenarioId, compareScenarioIds: serverCompareIds }) => {
+          if (!isCurrent()) return;
           if (!userId) {
             setLoadedRequestKey(loadRequestKey);
             return;
@@ -806,6 +851,7 @@ export function useScenarios() {
                 setIsBackupKeyBackedUp(false);
                 setKeyIssuance({ status: 'sending', key: newKey });
                 postBackupKey(newKey).then(result => {
+                  if (!isSameIdentity()) return;
                   setKeyIssuance(result.success
                     ? { status: 'sent', key: newKey }
                     : {
@@ -828,9 +874,11 @@ export function useScenarios() {
             const loaded = loadParams();
             const migrated = convertToRepresentativeAssets(migrateParams(loaded || initialParams, etfTickers));
             fetchLatestParamsInfo(migrated).then(latestParams => {
+              if (!isSameIdentity()) return;
               lastSavedParamsRef.current['local-default'] = JSON.stringify(latestParams);
               handleCreateScenario('기본 시나리오', latestParams, true, activeKey);
             }).catch(err => {
+              if (!isSameIdentity()) return;
               console.error('Failed to fetch initial parameters info:', err);
               lastSavedParamsRef.current['local-default'] = JSON.stringify(migrated);
               handleCreateScenario('기본 시나리오', migrated, true, activeKey);
@@ -849,10 +897,12 @@ export function useScenarios() {
               if (isEncryptedPayload(s.data)) {
                 try {
                   const decryptedData = await decryptData<SimulationParams>(s.data, activeKey, userId);
+                  if (!isCurrent()) return;
                   const migrated = convertToRepresentativeAssets(migrateParams(decryptedData, etfTickers));
                   decryptedList.push({ ...s, name: displayName, data: migrated, analyzedAt: s.analyzedAt ?? null, analyzedParamsHash: s.analyzedParamsHash ?? null });
                   lastSavedParamsRef.current[s.id] = JSON.stringify(migrated);
                 } catch (err) {
+                  if (!isCurrent()) return;
                   console.error('Decryption failed for scenario', s.id, err);
                   // 이미 handleRestoreKey에서 "키는 맞지만 이 시나리오만 손상됨"으로 확인된
                   // 경우에는 키를 다시 요구하지 않는다 (무한 복구 루프 방지).
@@ -873,6 +923,7 @@ export function useScenarios() {
                 plaintextIds.push({ id: s.id, expected: s.migrationExpectedData });
               }
             }
+            if (!isCurrent()) return;
             setScenarios(decryptedList);
             setNeedsKeyRestore(hasDecryptionFailure);
 
@@ -898,11 +949,13 @@ export function useScenarios() {
               if (!target) continue;
               void enqueueSave(id, async () => {
                 try {
+                  if (!isSameIdentity()) return;
                   if (typeof expected !== 'string') {
                     migrationConflictsRef.current.add(id);
                     throw new Error('Migration precondition unavailable; reload required');
                   }
                   const encrypted = await encryptData(target.data, activeKey, userId);
+                  if (!isSameIdentity()) return;
                   const res = await fetch(`/api/scenarios/${id}`, {
                     method: 'PUT',
                     headers: { 'Content-Type': 'application/json' },
@@ -923,12 +976,14 @@ export function useScenarios() {
           };
           // 이 안의 예외는 전부 개별 try가 받지만, 그 바깥에서 터지면 unhandled rejection이 된다.
           decryptAll().catch(err => {
+            if (!isCurrent()) return;
             console.error('Failed to load scenarios:', err);
             setLoadErrorState({ key: loadRequestKey, message: '시나리오를 불러오지 못했습니다. 다시 시도해 주세요.' });
             setLoadedRequestKey(loadRequestKey);
           });
         })
         .catch(async err => {
+          if (!isCurrent()) return;
           if (err instanceof ScenarioRequestError && err.status === 401) {
             // 서버가 더는 이 JWT의 사용자를 인정하지 않는다. 오류 화면에 가두면 "다시 시도"가
             // 영원히 같은 401만 만든다. 로컬 세션 쿠키를 지우고 재로그인할 수 있게 보낸다.
@@ -940,13 +995,14 @@ export function useScenarios() {
           setLoadedRequestKey(loadRequestKey);
         });
     }
+    return () => { cancelled = true; };
     // The request lifecycle is keyed by the explicit state values below. Adding callback
     // identities would restart decryption while a request is in flight.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [status, localKey, retryCount, isLoaded]);
+  }, [status, session?.user?.id, localKey, retryCount, isLoaded, identityMatches]);
 
   // Get current active params
-  const activeParams = scenarios.find(s => s.id === activeScenarioId)?.data || initialParams;
+  const activeParams = (identityMatches && scenarios.find(s => s.id === activeScenarioId)?.data) || initialParams;
   const activeIdRef = useRef(activeScenarioId);
   useLayoutEffect(() => { activeIdRef.current = activeScenarioId; }, [activeScenarioId]);
 
@@ -960,7 +1016,7 @@ export function useScenarios() {
   useEffect(() => {
     // 키가 없으면 서버 데이터를 기본값으로 덮어쓰지 않는다. 지켜야 할 대상은 암호문만이
     // 아니다 — 잠긴 계정의 아직 평문인 행도 자리표시자로 덮여 있어 똑같이 위험하다.
-    if (needsKeyRestore) return;
+    if (!identityMatches || needsKeyRestore) return;
     if (isLoaded && activeScenarioId) {
       const activeScenario = scenarios.find(s => s.id === activeScenarioId);
       // 방어선. 지금은 로드/생성 경로 모두 평문 params만 상태에 넣으므로 이 조건이 거짓이 될
@@ -989,20 +1045,26 @@ export function useScenarios() {
           // 로그인 사용자의 데이터는 서버에 E2EE로 암호화되어 저장되므로,
           // 로컬 저장소에는 평문 폴백을 남기지 않는다(기기 탈취 시 평문 노출 방지).
           setSaveStatus('saving');
+          const generation = identityGenerationRef.current;
+          const isSameIdentity = () => currentIdentityRef.current === identityKey && identityGenerationRef.current === generation;
           const save = () => {
+            if (!isSameIdentity()) return;
             if (currentDataStr === lastSavedParamsRef.current[activeScenarioId] && !saveQueueRef.current[activeScenarioId]) return;
             const run = async () => {
             try {
+              if (!isSameIdentity()) return;
               if (migrationConflictsRef.current.has(activeScenarioId)) {
                 setSaveStatus('error');
                 return;
               }
               const payloadToSave: EncryptedData = await encryptData(activeScenario.data, localKey, userId);
+              if (!isSameIdentity()) return;
               const res = await fetch(`/api/scenarios/${activeScenarioId}`, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ data: payloadToSave }),
               });
+              if (!isSameIdentity()) return;
               if (res.ok) {
                 setLastSaved(new Date());
                 lastSavedParamsRef.current[activeScenarioId] = currentDataStr;
@@ -1010,6 +1072,7 @@ export function useScenarios() {
                 setSaveStatus('error');
               }
             } catch (err) {
+              if (!isSameIdentity()) return;
               console.error('Failed to save cloud data:', err);
               setSaveStatus('error');
             }
@@ -1037,7 +1100,7 @@ export function useScenarios() {
         }
       }
     }
-  }, [activeParams, isLoaded, status, activeScenarioId, scenarios, localKey, needsKeyRestore, session?.user?.id]);
+  }, [activeParams, isLoaded, status, activeScenarioId, scenarios, localKey, needsKeyRestore, session?.user?.id, identityMatches, identityKey]);
 
   // Alert user when they try to leave the page with unsaved changes
   useEffect(() => {
@@ -1250,10 +1313,10 @@ export function useScenarios() {
   }, [handleUpdateScenarioData, etfTickers]);
 
   return {
-    scenarios,
-    activeScenarioId,
+    scenarios: identityMatches ? scenarios : [],
+    activeScenarioId: identityMatches ? activeScenarioId : null,
     setActiveScenarioId,
-    compareScenarioIds,
+    compareScenarioIds: identityMatches ? compareScenarioIds : [],
     toggleCompareScenario,
     setScenarioAnalyzed,
     activeParams,
@@ -1265,9 +1328,9 @@ export function useScenarios() {
     handleDeleteScenario,
     handleRenameScenario,
     isLoaded,
-    localKey,
-    needsKeyRestore,
-    restoreError,
+    localKey: identityMatches ? localKey : null,
+    needsKeyRestore: identityMatches && needsKeyRestore,
+    restoreError: identityMatches ? restoreError : null,
     handleRestoreKey: async (enteredKey: string) => {
       // 길이만 본다. 예전에 사용자가 직접 정한 키에는 생성기가 쓰지 않는 0/O/1/I가 들어갈 수
       // 있으므로 문자셋으로 좁히면 그 사용자들이 자기 데이터를 못 연다.
@@ -1359,7 +1422,7 @@ export function useScenarios() {
     isSaving,
     saveStatus,
     lastSaved,
-    keyNotice,
+    keyNotice: identityMatches ? keyNotice : null,
     // 발급된 키를 사용자가 확인했다. 여기서 비로소 setLocalKey가 불리고, 그 결과
     // loadRequestKey가 바뀌어 로딩 이펙트가 다시 돈다. 이번에는 키가 있으므로 시나리오가
     // 없으면 기본 시나리오를 만들고, 평문 행이 있으면 그것을 암호화해 되돌린다 — 어느 쪽이든
@@ -1398,7 +1461,7 @@ export function useScenarios() {
     },
     // 복구를 요구받으면서도 대조할 암호문이 없는 상태인지. true면 모달이 초기화 버튼을
     // 처음부터 연다 — 그 상태에서는 맞는 키를 넣어도 검증이 불가능하기 때문이다.
-    restoreUnverifiable,
+    restoreUnverifiable: identityMatches && restoreUnverifiable,
     // 보안키를 잊은 사용자의 마지막 탈출구: 열 수 없는 데이터를 버리고 새 키를 발급받는다.
     //
     // "열 수 없는"이 중요하다. 예전에는 기본 시나리오를 무조건 initialParams로 덮었는데, 서버
