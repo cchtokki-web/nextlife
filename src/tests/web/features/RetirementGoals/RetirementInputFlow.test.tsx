@@ -1,10 +1,85 @@
 import { useState } from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, test, vi } from 'vitest';
 import { initialParams } from '@/infrastructure/storage/localStore';
 import { RetirementInputFlow } from '@/web/features/RetirementGoals/RetirementInputFlow';
 
 describe('RetirementInputFlow', () => {
+  test('주거비 표에 목돈은 지출 나이에만 더하며 미입력 상태는 합계를 숨긴다', () => {
+    const params = {
+      ...initialParams,
+      displayCurrency: 'USD' as const,
+      userProfile: { ...initialParams.userProfile, currentAge: 65, expectancy: 67 },
+      retirementGoals: [{ type: 'HOUSING_STABILITY' as const, priority: 1, constraintType: 'SOFT' as const }],
+    };
+    render(<RetirementInputFlow params={params} onChangeParams={vi.fn()} onStartAnalysis={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: '3. 은퇴 목표' }));
+    fireEvent.change(screen.getByLabelText('예상 월 주거비 (달러)'), { target: { value: '100' } });
+    fireEvent.change(screen.getByLabelText('일회성 주거 지출 (달러)'), { target: { value: '500' } });
+    expect(screen.getByText(/지출 나이를 입력해 주세요/)).toBeVisible();
+    expect(screen.queryByRole('table', { name: '나이별 연간 주거비' })).not.toBeInTheDocument();
+
+    const age = screen.getByLabelText('지출 나이 (세)');
+    fireEvent.change(age, { target: { value: '66' } });
+    const rows = within(screen.getByRole('table', { name: '나이별 연간 주거비' })).getAllByRole('row');
+    expect(rows[1]).toHaveTextContent('65세0달러1,200달러');
+    expect(rows[2]).toHaveTextContent('66세500달러1,700달러');
+    expect(rows[3]).toHaveTextContent('67세0달러1,200달러');
+    fireEvent.change(age, { target: { value: '68' } });
+    expect(screen.getByText(/65~67세 사이/)).toBeVisible();
+    expect(screen.queryByText('1,700달러')).not.toBeInTheDocument();
+  });
+
+  test('주거비 입력은 단계를 떠나면 초기화되고 계획에 반영되지 않는다', () => {
+    const onChangeParams = vi.fn();
+    const params = { ...initialParams, retirementGoals: [{ type: 'HOUSING_STABILITY' as const, priority: 1, constraintType: 'SOFT' as const }] };
+    render(<RetirementInputFlow params={params} onChangeParams={onChangeParams} onStartAnalysis={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: '3. 은퇴 목표' }));
+    fireEvent.change(screen.getByLabelText('예상 월 주거비 (원)'), { target: { value: '100' } });
+    fireEvent.change(screen.getByLabelText('일회성 주거 지출 (원)'), { target: { value: '500' } });
+    fireEvent.change(screen.getByLabelText('지출 나이 (세)'), { target: { value: String(params.userProfile.currentAge) } });
+    expect(onChangeParams).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '1. 개인정보' }));
+    fireEvent.click(screen.getByRole('button', { name: '3. 은퇴 목표' }));
+    expect(screen.getByLabelText('예상 월 주거비 (원)')).toHaveValue('');
+    expect(screen.getByLabelText('일회성 주거 지출 (원)')).toHaveValue('');
+    expect(screen.getByLabelText('지출 나이 (세)')).toHaveValue('');
+    expect(onChangeParams).not.toHaveBeenCalled();
+  });
+
+  test('주거비 상한 비교는 빈 금액과 0원을 구분하며 계획 입력을 수정하지 않는다', () => {
+    const onChangeParams = vi.fn();
+    const params = {
+      ...initialParams,
+      displayCurrency: 'KRW' as const,
+      retirementGoals: [{ type: 'HOUSING_STABILITY' as const, priority: 1, constraintType: 'SOFT' as const }],
+    };
+    render(<RetirementInputFlow params={params} onChangeParams={onChangeParams} onStartAnalysis={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: '3. 은퇴 목표' }));
+
+    const cost = screen.getByLabelText('예상 월 주거비 (원)');
+    const limit = screen.getByLabelText('월 주거비 상한 (원)');
+    expect(cost).toHaveValue('');
+    expect(limit).toHaveValue('');
+    expect(screen.getByText('월 상한 미평가: 예상 월 주거비와 상한을 모두 입력해 주세요.')).toBeVisible();
+    expect(screen.getByText(/모든 금액은 현재 가치 기준/)).toBeVisible();
+    fireEvent.change(cost, { target: { value: '0' } });
+    fireEvent.change(limit, { target: { value: '0' } });
+    expect(screen.getByText('월 상한과 같음: 차이 0원')).toBeVisible();
+    fireEvent.change(cost, { target: { value: '5' } });
+    expect(screen.getByText('월 상한 5원 초과')).toBeVisible();
+    fireEvent.change(cost, { target: { value: '' } });
+    expect(screen.getByText(/월 상한 미평가/)).toBeVisible();
+    expect(onChangeParams).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: '분석 시작' })).toBeEnabled();
+  });
+
+  test('기본 정보는 좁은 화면에서 세로로, 넓은 화면에서 두 열로 배치한다', () => {
+    render(<RetirementInputFlow params={initialParams} onChangeParams={vi.fn()} onStartAnalysis={vi.fn()} />);
+    const fields = screen.getByLabelText('출생연도').closest('.grid');
+    expect(fields).toHaveClass('grid-cols-1', 'sm:grid-cols-2');
+    expect(fields).toContainElement(screen.getByLabelText('기대수명'));
+  });
   test('출생연도로 내부 나이를 계산하고 현재 나이 입력은 표시하지 않는다', () => {
     function Harness() {
       const [params, setParams] = useState(initialParams);

@@ -3,6 +3,7 @@
 import { useAppliedGoalChange } from '../../web/hooks/useAppliedGoalChange';
 
 import React, { useState, useEffect, useCallback } from 'react';
+import Link from 'next/link';
 import { useSession, signOut } from 'next-auth/react';
 import type { SimulationParams } from '../../core/entities/types';
 import { LegacySimulationEngine } from '../../core/simulation/LegacySimulationEngine';
@@ -36,6 +37,7 @@ import { DashboardSection } from '../../web/features/Dashboard/DashboardSection'
 import GlassCard from '../../web/components/GlassCard';
 import { Header } from '../../web/components/Header/Header';
 import styles from './page.module.css';
+import controls from '../../web/styles/components.module.css';
 import { AlertCircle, BarChart3, RotateCcw, PanelLeftClose, PanelLeftOpen, LogOut, FileText, Sun, Moon } from 'lucide-react';
 import { useScenarios } from '../../web/features/Scenario/useScenarios';
 import { E2eeKeyManager } from '../../web/components/E2eeKeyManager';
@@ -504,6 +506,7 @@ export default function Home() {
               onClick={() => handleDownload(analysisIsCurrent ? analysis : null)}
               disabled={isGeneratingPdf || !analysisIsCurrent}
               aria-label="결과 다운로드"
+              aria-describedby="download-status"
               title="결과 다운로드"
               onMouseEnter={() => setHoveredBtn('download')}
               onMouseLeave={() => setHoveredBtn(null)}
@@ -568,6 +571,19 @@ export default function Home() {
             />
         </div>
       </Header>
+
+      <p id="download-status" role="status" aria-label="다운로드 상태" className="mb-2 text-sm text-[var(--foreground-muted)]">
+        {isGeneratingPdf
+          ? '보고서를 생성하고 있습니다.'
+          : !analysisIsCurrent ? '현재 설정을 분석한 뒤 결과를 다운로드할 수 있습니다.' : ''}
+      </p>
+
+      <div className="mb-4 flex justify-end">
+        <Link href="/quick-diagnosis" target="_blank" rel="noopener noreferrer" prefetch={false}
+          className={`${controls.button} ${controls.buttonSecondary}`}>
+          빠른 은퇴 진단 (새 탭)
+        </Link>
+      </div>
 
       {!isDevMode() && (
         <E2eeKeyManager
@@ -708,6 +724,7 @@ export default function Home() {
           <section className={styles.rightColumn}>
             {analysisIsCurrent ? (
               <DashboardSection
+                scenarioId={activeScenarioId}
                 params={analysis.effective.params}
                 result={analysis.result}
                 compareResults={analysis.compareResults}

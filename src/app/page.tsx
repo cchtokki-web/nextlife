@@ -1,9 +1,11 @@
 "use client";
 
 import React, { useEffect } from 'react';
+import Link from 'next/link';
 import { Header } from '../web/components/Header/Header';
 import { SimpleSimulator } from '../web/features/Landing/SimpleSimulator';
 import styles from './page.module.css';
+import controls from '../web/styles/components.module.css';
 import { useIsHydrated } from '../web/hooks/useBrowserEnvironment';
 
 const HERO_PHRASES = [
@@ -51,6 +53,10 @@ export default function LandingPage() {
         <div className={styles.heroBadge}>
           ✨ 회원가입 없이 무료로 1분 만에 확인하세요
         </div>
+
+        <Link href="/quick-diagnosis" className={`${controls.button} ${controls.buttonPrimary} mb-4`}>
+          빠른 은퇴 진단
+        </Link>
 
         <div className={styles.simulatorContainer}>
           <SimpleSimulator />
