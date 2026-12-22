@@ -27,13 +27,17 @@ export function runSyntheticPortfolio(input: SyntheticPortfolioInput) {
       keys.some(k => !('value' in (Object.getOwnPropertyDescriptor(input, k) ?? {}))) ||
       input.version !== 'synthetic-portfolio-v1' || input.currency !== 'KRW' ||
       ![input.openingInvestment, input.openingBasis, input.openingCash, input.monthlySpending].every(n => Number.isSafeInteger(n) && n >= 0 && n <= 1e12) ||
-      !Array.isArray(input.monthlyReturnBasisPoints) || input.monthlyReturnBasisPoints.length < 1 || input.monthlyReturnBasisPoints.length > 1200) fail();
+      !Array.isArray(input.monthlyReturnBasisPoints)) fail();
   const rates = input.monthlyReturnBasisPoints;
-  if (Reflect.ownKeys(rates).length !== rates.length + 1 || Array.from({ length: rates.length }, (_, i) => {
+  const length = Object.getOwnPropertyDescriptor(rates, 'length')?.value;
+  if (!Number.isSafeInteger(length) || length < 1 || length > 1200 || Reflect.ownKeys(rates).length !== length + 1) fail();
+  const snapshot: number[] = [];
+  for (let i = 0; i < length; i++) {
     const d = Object.getOwnPropertyDescriptor(rates, String(i));
-    return !!d && 'value' in d && Number.isSafeInteger(d.value) && d.value >= -10000 && d.value <= 100000;
-  }).some(valid => !valid)) fail();
-  const policy = { ...input, monthlyReturnBasisPoints: [...rates] };
+    if (!d || !('value' in d) || !Number.isSafeInteger(d.value) || d.value < -10000 || d.value > 100000) return fail();
+    snapshot.push(d.value);
+  }
+  const policy = { ...input, monthlyReturnBasisPoints: snapshot };
   let investment = policy.openingInvestment, basis = policy.openingBasis, cash = policy.openingCash;
   const months = policy.monthlyReturnBasisPoints.map((rate, i) => {
     const openingInvestment = investment, openingBasis = basis, openingCash = cash;

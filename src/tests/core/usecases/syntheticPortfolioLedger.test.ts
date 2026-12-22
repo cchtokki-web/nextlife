@@ -57,6 +57,48 @@ describe('isolated hypothetical portfolio', () => {
     expect(result.policy.monthlyReturnBasisPoints).toEqual([0]);
   });
 
+  it('snapshots indexed values without invoking an inherited iterator', () => {
+    const rates = [0];
+    const prototype = Object.create(Array.prototype);
+    prototype[Symbol.iterator] = function* () { yield 100001; yield 100001; };
+    Object.setPrototypeOf(rates, prototype);
+    const result = runSyntheticPortfolio({ ...input, monthlyReturnBasisPoints: rates });
+    expect(result.policy.monthlyReturnBasisPoints).toEqual([0]);
+    expect(result.months.map(m => m.returnBasisPoints)).toEqual([0]);
+  });
+
+  it('never invokes an inherited iterator even when it would be unbounded', () => {
+    const rates = [0];
+    const prototype = Object.create(Array.prototype);
+    Object.defineProperty(prototype, Symbol.iterator, { get() { throw new Error('iterator accessed'); } });
+    Object.setPrototypeOf(rates, prototype);
+    expect(runSyntheticPortfolio({ ...input, monthlyReturnBasisPoints: rates }).months).toHaveLength(1);
+  });
+
+  it('rejects an own custom iterator without invoking it', () => {
+    const rates = [0];
+    let invoked = false;
+    rates[Symbol.iterator] = function* () { invoked = true; while (true) yield 0; };
+    expect(() => runSyntheticPortfolio({ ...input, monthlyReturnBasisPoints: rates })).toThrow();
+    expect(invoked).toBe(false);
+  });
+
+  it('rejects sparse and accessor indices without invoking getters', () => {
+    let invoked = false;
+    const accessor = [0];
+    Object.defineProperty(accessor, '0', { get() { invoked = true; return 0; } });
+    for (const rates of [accessor, Array(2), [0, , 0]]) {
+      expect(() => runSyntheticPortfolio({ ...input, monthlyReturnBasisPoints: rates })).toThrow();
+    }
+    expect(invoked).toBe(false);
+  });
+
+  it('accepts the maximum number of rates and rejects oversized arrays', () => {
+    expect(runSyntheticPortfolio({ ...input, monthlyReturnBasisPoints: Array(1200).fill(0) }).months).toHaveLength(1200);
+    expect(() => runSyntheticPortfolio({ ...input, monthlyReturnBasisPoints: Array(1201).fill(0) })).toThrow();
+    expect(() => runSyntheticPortfolio({ ...input, monthlyReturnBasisPoints: Array(2 ** 32 - 1) })).toThrow();
+  });
+
   it('rejects unsupported fields, invalid values, malformed arrays and unsafe outputs', () => {
     for (const extra of [{ income: 1 }, { tax: 0 }, { fee: 0 }, { assetId: 'x' }]) {
       expect(() => runSyntheticPortfolio({ ...input, ...extra })).toThrow();
