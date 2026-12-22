@@ -26,6 +26,23 @@ test('uses the analysis engine on the effective inputs with only the retirement 
   expect(params).toEqual(before);
 });
 
+test('a one-year delay continues configured contributions during the added pre-retirement year', () => {
+  const params: SimulationParams = {
+    ...initialParams,
+    userProfile: { currentAge: 59, retirementAge: 60, expectancy: 90, targetMonthlySpending: 2_500_000 },
+    assets: [{ ...initialParams.assets[0], monthlyContribution: 100_000 }],
+    privatePensions: [],
+  };
+  const alternative = { ...params, userProfile: { ...params.userProfile, retirementAge: 61 } };
+  const engine = new LegacySimulationEngine();
+  const baseline = simulateLegacyConfig(engine, params);
+  const delayed = simulateLegacyConfig(engine, alternative);
+  expect(baseline.yearlyResults.find(year => year.age === 60)?.ledger?.externalIncome.contributions).toBe(0);
+  expect(delayed.yearlyResults.find(year => year.age === 60)?.ledger?.externalIncome.contributions).toBe(1_200_000);
+  expect(delayed.yearlyResults.find(year => year.age === 61)?.ledger?.externalIncome.contributions).toBe(0);
+  expect(compareRetirementDelay(params)).toEqual(delayed.calculatedTargetSpending);
+});
+
 test.each([[89, 90], [120, 130]])('does not project retirement past the limit: %i with a horizon of %i', (retirementAge, expectancy) => {
   expect(compareRetirementDelay({
     ...initialParams,

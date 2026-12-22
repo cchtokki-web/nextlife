@@ -69,7 +69,7 @@ export function RetirementDelayPreview({ params, sustainableMonthly }: {
     {limit === 'past' && <p className="mt-2">이미 지난 은퇴 나이는 1년 연기해 비교할 수 없습니다.</p>}
     {limit === 'horizon' && <p className="mt-2">은퇴 나이는 기대수명보다 낮아야 하므로 1년 연기할 수 없습니다.</p>}
     {limit === 'maxAge' && <p className="mt-2">은퇴 나이 상한은 {MAX_RETIREMENT_GOAL_AGE}세이므로 1년 연기할 수 없습니다.</p>}
-    <p className="mt-2">은퇴 나이만 바꿔 계산합니다. 추가 근로소득을 가정하지 않으며 원본 계획은 수정하거나 저장하지 않습니다.</p>
+    <p className="mt-2">은퇴 나이만 바꿔 계산합니다. 설정된 은퇴 전 납입은 연기한 기간에도 계속 반영됩니다. 원본 계획은 수정하거나 저장하지 않습니다.</p>
     {state.kind === 'running' && <p role="status">비교 계산 중…</p>}
     {state.kind === 'error' && <p role="alert">비교 계산을 완료하지 못했습니다. 다시 시도해 주세요.</p>}
   </div>;

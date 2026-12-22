@@ -147,6 +147,8 @@ describe('DashboardSection - 은퇴 1년 연기 미리보기', () => {
     expect(summary.getByRole('row', { name: '목표 월 생활비 300만원 300만원' })).toBeInTheDocument();
     expect(summary.getByRole('row', { name: '계산상 지속 가능액 250만원 340만원' })).toBeInTheDocument();
     expect(summary.getByRole('row', { name: '목표와의 차이 50만원 부족 40만원 여유' })).toBeInTheDocument();
+    expect(diagnosis.getByText(/설정된 은퇴 전 납입은 연기한 기간에도 계속 반영됩니다/)).toBeInTheDocument();
+    expect(diagnosis.queryByText(/추가 근로소득을 가정하지 않으며/)).not.toBeInTheDocument();
     expect(diagnosis.getByText(/원본 계획은 수정하거나 저장하지 않습니다/)).toBeInTheDocument();
     expect(apply).not.toHaveBeenCalled();
     expect(params).toEqual(before);
