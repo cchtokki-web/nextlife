@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, test, vi } from 'vitest';
 import { ScenarioManager } from '@/web/features/Scenario/ScenarioManager';
 import { initialParams } from '@/infrastructure/storage/localStore';
@@ -60,6 +60,49 @@ const presetDataOf = (state: ScenarioState): SimulationParams =>
   (state.handleDuplicateScenario as unknown as ReturnType<typeof vi.fn>).mock.calls[0][2];
 
 describe('ScenarioManager 설정 메뉴', () => {
+  test('import reports success only after persistence succeeds', async () => {
+    let finish!: (value: boolean) => void;
+    const importing = vi.fn(() => new Promise<boolean>(resolve => { finish = resolve; }));
+    const state = makeScenarioState({ importScenarioData: importing } as unknown as Partial<ScenarioState>);
+    const alert = vi.spyOn(window, 'alert').mockImplementation(() => {});
+    const { container } = render(<ScenarioManager scenarioState={state} />);
+    fireEvent.click(screen.getByRole('button', { name: /관리/ }));
+    fireEvent.click(screen.getAllByTitle('불러오기')[0]);
+    const input = container.querySelector('#scenario-file-input')!;
+    fireEvent.change(input, { target: { files: [new File([JSON.stringify(initialParams)], 'scenario.json', { type: 'application/json' })] } });
+    await waitFor(() => expect(importing).toHaveBeenCalled());
+    expect(alert).not.toHaveBeenCalled();
+    expect(state.setActiveScenarioId).not.toHaveBeenCalled();
+    await act(async () => { finish(false); });
+    expect(alert).not.toHaveBeenCalledWith('시나리오 데이터를 성공적으로 불러왔습니다.');
+    expect(state.setActiveScenarioId).not.toHaveBeenCalled();
+    alert.mockRestore();
+  });
+  test('successful import activates only after persistence, and not after unmount', async () => {
+    let finish!: (value: boolean) => void;
+    const importing = vi.fn(() => new Promise<boolean>(resolve => { finish = resolve; }));
+    const state = makeScenarioState({ importScenarioData: importing } as unknown as Partial<ScenarioState>);
+    const alert = vi.spyOn(window, 'alert').mockImplementation(() => {});
+    const view = render(<ScenarioManager scenarioState={state} />);
+    fireEvent.click(screen.getByRole('button', { name: /관리/ }));
+    fireEvent.click(screen.getAllByTitle('불러오기')[1]);
+    fireEvent.change(view.container.querySelector('#scenario-file-input')!, { target: { files: [new File([JSON.stringify(initialParams)], 'scenario.json')] } });
+    await waitFor(() => expect(importing).toHaveBeenCalled());
+    expect(state.setActiveScenarioId).not.toHaveBeenCalled();
+    await act(async () => { finish(true); });
+    expect(state.setActiveScenarioId).toHaveBeenCalledWith('alternative');
+    expect(alert).toHaveBeenCalledWith('시나리오 데이터를 성공적으로 불러왔습니다.');
+    alert.mockClear();
+    (state.setActiveScenarioId as ReturnType<typeof vi.fn>).mockClear();
+    fireEvent.click(screen.getAllByTitle('불러오기')[0]);
+    fireEvent.change(view.container.querySelector('#scenario-file-input')!, { target: { files: [new File([JSON.stringify(initialParams)], 'scenario.json')] } });
+    await waitFor(() => expect(importing).toHaveBeenCalledTimes(2));
+    view.unmount();
+    await act(async () => { finish(true); });
+    expect(alert).not.toHaveBeenCalled();
+    expect(state.setActiveScenarioId).not.toHaveBeenCalled();
+    alert.mockRestore();
+  });
   test('접힌 관리 메뉴에도 기능을 명확히 안내한다', () => {
     render(<ScenarioManager scenarioState={makeScenarioState()} />);
     expect(screen.getByRole('button', { name: '시나리오 관리' })).toHaveAttribute('aria-expanded', 'false');

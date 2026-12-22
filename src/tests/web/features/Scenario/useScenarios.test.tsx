@@ -395,6 +395,61 @@ describe('useScenarios — 로그인', () => {
     expect(JSON.parse(reencrypt[1]!.body as string).data).toEqual(encrypted);
   });
 
+  test('pending plaintext migration finishes before a newer import writes', async () => {
+    signedIn();
+    localStorage.setItem(KEY_NAME, 'KEY123');
+    encryptData.mockImplementation(async (data: SimulationParams) => ({ ...encrypted, ciphertext: String(data.userProfile.currentAge) }));
+    let finishMigration!: (response: Response) => void;
+    const baseFetch = mockFetch({ '/api/scenarios': { data: [{ id: 's1', name: 'x', isDefault: true, data: initialParams }] } });
+    const writes: string[] = [];
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      if (url === '/api/scenarios/s1' && init?.method === 'PUT') {
+        writes.push(JSON.parse(String(init.body)).data.ciphertext);
+        if (writes.length === 1) return new Promise<Response>(resolve => { finishMigration = resolve; });
+        return Promise.resolve({ ok: true } as Response);
+      }
+      return baseFetch(url, init);
+    }));
+    const { result } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.isLoaded && writes.length === 1).toBe(true));
+    let importing!: Promise<unknown>;
+    act(() => { importing = result.current.importScenarioData('s1', { ...initialParams, userProfile: { ...initialParams.userProfile, currentAge: 54 } }); });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+    expect(writes).toHaveLength(1);
+    await act(async () => { finishMigration({ ok: true } as Response); await importing; });
+    expect(writes).toEqual([String(initialParams.userProfile.currentAge), '54']);
+  });
+
+  test('failed plaintext migration remains dirty and a later import can save', async () => {
+    signedIn();
+    localStorage.setItem(KEY_NAME, 'KEY123');
+    encryptData.mockResolvedValue(encrypted);
+    const baseFetch = mockFetch({ '/api/scenarios': { data: [{ id: 's1', name: 'x', isDefault: true, data: initialParams }] } });
+    let finish!: (response: Response) => void;
+    let writes = 0;
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      if (url === '/api/scenarios/s1' && init?.method === 'PUT') {
+        writes++;
+        return writes === 1 ? new Promise<Response>(resolve => { finish = resolve; }) : Promise.resolve({ ok: true } as Response);
+      }
+      return baseFetch(url, init);
+    }));
+    const { result } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.isLoaded && writes === 1).toBe(true));
+    const before = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(before);
+    expect(before.defaultPrevented).toBe(true);
+    await act(async () => { finish({ ok: false, status: 500 } as Response); });
+    expect(result.current.saveStatus).toBe('error');
+    const after = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(after);
+    expect(after.defaultPrevented).toBe(true);
+    let saved = false;
+    await act(async () => { saved = await result.current.importScenarioData('s1', { ...initialParams, userProfile: { ...initialParams.userProfile, currentAge: 54 } }); });
+    expect(saved).toBe(true);
+    expect(writes).toBe(2);
+  });
+
   test('암호화된 시나리오를 키로 복호화해 읽는다', async () => {
     signedIn();
     localStorage.setItem(KEY_NAME, 'KEY123');
@@ -756,7 +811,7 @@ describe('useScenarios — 로그인 사용자의 자동저장', () => {
     try {
       act(() => result.current.handleUpdateActiveParams(prev => ({ ...prev, userProfile: { ...prev.userProfile, currentAge: 53 } })));
       await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
-      let importing!: Promise<void>;
+      let importing!: Promise<boolean>;
       act(() => { importing = result.current.handleUpdateScenarioData('s1', { ...initialParams, userProfile: { ...initialParams.userProfile, currentAge: 54 } }); });
       await act(async () => { await Promise.resolve(); });
       expect(writes).toBe(1);

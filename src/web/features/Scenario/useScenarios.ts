@@ -390,6 +390,21 @@ export function useScenarios() {
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'success' | 'error'>('idle');
   const isSaving = saveStatus === 'saving';
   const [lastSaved, setLastSaved] = useState<Date | null>(null);
+  const saveQueueRef = useRef<Record<string, Promise<void>>>({});
+  const latestScenariosRef = useRef(scenarios);
+  useLayoutEffect(() => { latestScenariosRef.current = scenarios; }, [scenarios]);
+  const enqueueSave = (id: string, run: () => Promise<void>) => {
+    const previous = saveQueueRef.current[id];
+    const task = previous ? previous.then(run) : run();
+    saveQueueRef.current[id] = task;
+    void task.finally(() => {
+      if (saveQueueRef.current[id] === task) delete saveQueueRef.current[id];
+      const pending = Object.keys(saveQueueRef.current).length > 0;
+      const dirty = latestScenariosRef.current.some(s => JSON.stringify(s.data) !== lastSavedParamsRef.current[s.id]);
+      setSaveStatus(prev => prev === 'error' ? prev : pending || dirty ? 'saving' : 'success');
+    });
+    return task;
+  };
 
   // 이번에 불러와야 할 대상을 식별하는 키. 아래 로딩 이펙트의 의존성과 정확히 같은 값으로
   // 만들어야 한다 — 어긋나면 이펙트는 다시 도는데 isLoaded는 true로 남거나 그 반대가 된다.
@@ -875,27 +890,26 @@ export function useScenarios() {
             // 정상적으로 통과한다 — 키와 어긋날 암호문 자체가 없기 때문이다.
             if (hasDecryptionFailure) return;
 
-            // 화면을 그린 뒤에 돌린다. 실패해도 데이터는 읽히는 상태이므로 사용자를 막지 않는다.
+            // Queue every migration before yielding so newer writes cannot overtake it.
             for (const id of plaintextIds) {
               const target = decryptedList.find(s => s.id === id);
               if (!target) continue;
-              try {
-                const encrypted = await encryptData(target.data, activeKey, userId);
-                const res = await fetch(`/api/scenarios/${id}`, {
-                  method: 'PUT',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ data: encrypted }),
-                });
-                if (!res.ok) throw new Error(`HTTP ${res.status}`);
-              } catch (err) {
-                console.error('Failed to re-encrypt plaintext scenario', id, err);
-                // 위 루프가 이 행을 "저장됨"으로 적어 두었다. 그대로 두면 자동저장이 동일성
-                // 비교에서 영원히 건너뛰어, 이 행은 사용자가 값을 고칠 때까지 평문으로 남는다
-                // — 재암호화를 서두른 이유가 통째로 사라진다. 기록을 지워 재시도 경로를 연다.
-                delete lastSavedParamsRef.current[id];
-                // 계정이 아직 무방비라는 사실을 최소한 배지에는 남긴다.
-                setSaveStatus('error');
-              }
+              void enqueueSave(id, async () => {
+                try {
+                  const encrypted = await encryptData(target.data, activeKey, userId);
+                  const res = await fetch(`/api/scenarios/${id}`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ data: encrypted }),
+                  });
+                  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                } catch (err) {
+                  console.error('Failed to re-encrypt plaintext scenario', id, err);
+                  // Keep this scenario dirty so the unload guard and retry path remain active.
+                  delete lastSavedParamsRef.current[id];
+                  setSaveStatus('error');
+                }
+              });
             }
           };
           // 이 안의 예외는 전부 개별 try가 받지만, 그 바깥에서 터지면 unhandled rejection이 된다.
@@ -926,21 +940,6 @@ export function useScenarios() {
   const activeParams = scenarios.find(s => s.id === activeScenarioId)?.data || initialParams;
   const activeIdRef = useRef(activeScenarioId);
   useLayoutEffect(() => { activeIdRef.current = activeScenarioId; }, [activeScenarioId]);
-  const saveQueueRef = useRef<Record<string, Promise<void>>>({});
-  const latestScenariosRef = useRef(scenarios);
-  useLayoutEffect(() => { latestScenariosRef.current = scenarios; }, [scenarios]);
-  const enqueueSave = (id: string, run: () => Promise<void>) => {
-    const previous = saveQueueRef.current[id];
-    const task = previous ? previous.then(run) : run();
-    saveQueueRef.current[id] = task;
-    void task.finally(() => {
-      if (saveQueueRef.current[id] === task) delete saveQueueRef.current[id];
-      const pending = Object.keys(saveQueueRef.current).length > 0;
-      const dirty = latestScenariosRef.current.some(s => JSON.stringify(s.data) !== lastSavedParamsRef.current[s.id]);
-      setSaveStatus(prev => prev === 'error' ? prev : pending || dirty ? 'saving' : 'success');
-    });
-    return task;
-  };
 
   // 발급 모달에 무엇을 보여 줄지. 발급이 진행 중이면 그것을, 아니면 "키는 있는데 백업이
   // 확인되지 않은" 상태를 보여 준다. 후자는 발급 도중 창을 닫았거나 이메일 전송이 실패한
@@ -1183,9 +1182,10 @@ export function useScenarios() {
         console.error('[E2EE] Refusing to save imported scenario without a key');
         setSaveStatus('error');
         alert('보안키가 준비되지 않아 저장할 수 없습니다. 페이지를 새로고침해 주세요.');
-        return;
+        return false;
       }
       setSaveStatus('saving');
+      let saved = false;
       await enqueueSave(id, async () => {
       try {
         const payloadToSave: EncryptedData = await encryptData(newData, localKey, userId);
@@ -1200,17 +1200,22 @@ export function useScenarios() {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         lastSavedParamsRef.current[id] = JSON.stringify(newData);
         setLastSaved(new Date());
+        saved = true;
       } catch (err) {
         console.error('Failed to save imported scenario data:', err);
         setSaveStatus('error');
         alert('가져온 시나리오를 저장하지 못했습니다. 화면의 내용은 아직 서버에 반영되지 않았습니다. 잠시 후 다시 시도해 주세요.');
       }
       });
+      return saved;
     } else {
       if (saveParams(newData)) {
         lastSavedParamsRef.current[id] = JSON.stringify(newData);
+        return true;
       } else {
         setSaveStatus('error');
+        alert('가져온 시나리오를 저장하지 못했습니다. 화면의 내용은 아직 저장되지 않았습니다.');
+        return false;
       }
     }
   }, [status, localKey, session]);
