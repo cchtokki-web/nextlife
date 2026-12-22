@@ -7,20 +7,30 @@ export type CompositeStressPolicy = {
   baseline: Path; stress: Path;
 };
 const fail = (): never => { throw new Error('Unsupported or unsafe composite stress input or result'); };
-const object = (value: unknown, keys: string[]): boolean => {
-  if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) return false;
-  const own = Reflect.ownKeys(value);
-  return own.length === keys.length && keys.every(k => {
-    const d = Object.getOwnPropertyDescriptor(value, k);
-    return !!d && 'value' in d;
-  });
+const object = (value: unknown, keys: string[]): Record<string, unknown> => {
+  if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) return fail();
+  if (Reflect.ownKeys(value).length !== keys.length) return fail();
+  const result: Record<string, unknown> = Object.create(null);
+  for (const key of keys) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (!descriptor || !('value' in descriptor)) return fail();
+    result[key] = descriptor.value;
+  }
+  return result;
 };
-const rates = (value: unknown, min: number): value is number[] => Array.isArray(value) &&
-  value.length >= 1 && value.length <= 1200 && Reflect.ownKeys(value).length === value.length + 1 &&
-  Array.from({ length: value.length }, (_, i) => {
-    const d = Object.getOwnPropertyDescriptor(value, String(i));
-    return !!d && 'value' in d && Number.isSafeInteger(d.value) && d.value >= min && d.value <= 100000;
-  }).every(Boolean);
+const rates = (value: unknown, min: number): number[] => {
+  if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype) return fail();
+  const lengthDescriptor = Object.getOwnPropertyDescriptor(value, 'length');
+  const length: unknown = lengthDescriptor && 'value' in lengthDescriptor ? lengthDescriptor.value : undefined;
+  if (typeof length !== 'number' || !Number.isInteger(length) || length < 1 || length > 1200 || Reflect.ownKeys(value).length !== length + 1) return fail();
+  const result: number[] = [];
+  for (let i = 0; i < length; i++) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, String(i));
+    if (!descriptor || !('value' in descriptor) || !Number.isSafeInteger(descriptor.value) || descriptor.value < min || descriptor.value > 100000) return fail();
+    result.push(descriptor.value);
+  }
+  return Object.freeze(result) as number[];
+};
 const safe = (n: bigint): number => n < BigInt(0) || n > BigInt(Number.MAX_SAFE_INTEGER) ? fail() : Number(n);
 const round = (n: bigint, d: bigint): number => safe((BigInt(2) * n + d) / (BigInt(2) * d));
 const gcd = (a: bigint, b: bigint): bigint => { while (b !== BigInt(0)) [a, b] = [b, a % b]; return a; };
@@ -35,15 +45,21 @@ const gcd = (a: bigint, b: bigint): bigint => { while (b !== BigInt(0)) [a, b] =
  */
 export function compareCompositeStress(input: CompositeStressPolicy) {
   const keys = ['version', 'currency', 'openingInvestment', 'openingBasis', 'openingCash', 'monthlyContribution', 'monthlySpending', 'baseline', 'stress'];
-  if (!object(input, keys) || input.version !== 'composite-stress-v1' || input.currency !== 'KRW' ||
-      ![input.openingInvestment, input.openingBasis, input.openingCash, input.monthlyContribution, input.monthlySpending].every(n => Number.isSafeInteger(n) && n >= 0 && n <= 1e12)) fail();
-  for (const path of [input.baseline, input.stress]) {
-    if (!object(path, ['inflationBasisPoints', 'returnBasisPoints']) || !rates(path.inflationBasisPoints, -9999) ||
-        !rates(path.returnBasisPoints, -10000) || path.inflationBasisPoints.length !== path.returnBasisPoints.length) fail();
-  }
-  if (input.baseline.returnBasisPoints.length !== input.stress.returnBasisPoints.length) fail();
-  const snapshotPath = (p: Path) => Object.freeze({ inflationBasisPoints: Object.freeze([...p.inflationBasisPoints]), returnBasisPoints: Object.freeze([...p.returnBasisPoints]) });
-  const policy = Object.freeze({ ...input, baseline: snapshotPath(input.baseline), stress: snapshotPath(input.stress) });
+  const captured = object(input, keys);
+  const { version, currency, openingInvestment, openingBasis, openingCash, monthlyContribution, monthlySpending } = captured;
+  if (version !== 'composite-stress-v1' || currency !== 'KRW' ||
+      ![openingInvestment, openingBasis, openingCash, monthlyContribution, monthlySpending].every(n => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 && n <= 1e12)) fail();
+  const snapshotPath = (value: unknown) => {
+    const path = object(value, ['inflationBasisPoints', 'returnBasisPoints']);
+    const inflationBasisPoints = rates(path.inflationBasisPoints, -9999);
+    const returnBasisPoints = rates(path.returnBasisPoints, -10000);
+    if (inflationBasisPoints.length !== returnBasisPoints.length) fail();
+    return Object.freeze({ inflationBasisPoints, returnBasisPoints });
+  };
+  const baseline = snapshotPath(captured.baseline), stress = snapshotPath(captured.stress);
+  if (baseline.returnBasisPoints.length !== stress.returnBasisPoints.length) fail();
+  const policy = Object.freeze({ version, currency, openingInvestment: openingInvestment as number, openingBasis: openingBasis as number,
+    openingCash: openingCash as number, monthlyContribution: monthlyContribution as number, monthlySpending: monthlySpending as number, baseline, stress });
   const run = (path: typeof policy.baseline) => {
     let investment = policy.openingInvestment, basis = policy.openingBasis, cash = policy.openingCash;
     let numerator = BigInt(1), denominator = BigInt(1);

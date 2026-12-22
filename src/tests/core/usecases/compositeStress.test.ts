@@ -45,6 +45,59 @@ describe('experimental composite comparison', () => {
     expect(Object.isFrozen(result.stress.months[0].priceIndex)).toBe(true);
   });
 
+  it('uses captured descriptors instead of later proxy property reads', () => {
+    const source = new Proxy(structuredClone(policy), {
+      get(target, key, receiver) {
+        if (key === 'monthlySpending') return -1;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const result = compareCompositeStress(source);
+    expect(result.policy.monthlySpending).toBe(100);
+    expect(result.baseline.months[0].target).toBe(100);
+  });
+
+  it('does not invoke an inherited custom array iterator', () => {
+    const values = [0, 0, 0];
+    const prototype = Object.create(Array.prototype);
+    prototype[Symbol.iterator] = () => { throw new Error('iterator invoked'); };
+    Object.setPrototypeOf(values, prototype);
+    expect(() => compareCompositeStress({ ...policy, baseline: { ...policy.baseline, inflationBasisPoints: values } })).toThrow('Unsupported or unsafe');
+  });
+
+  it('rejects accessors and sparse arrays without invoking getters', () => {
+    const values = [0, 0, 0];
+    const getter = () => { throw new Error('getter invoked'); };
+    Object.defineProperty(values, '0', { get: getter, configurable: true });
+    expect(() => compareCompositeStress({ ...policy, baseline: { ...policy.baseline, inflationBasisPoints: values } })).toThrow('Unsupported or unsafe');
+    expect(() => compareCompositeStress({ ...policy, baseline: { ...policy.baseline, inflationBasisPoints: Array(3) } })).toThrow('Unsupported or unsafe');
+  });
+
+  it('captures an indexed proxy descriptor only once', () => {
+    let reads = 0;
+    const values = new Proxy([0, 0, 0], {
+      getOwnPropertyDescriptor(target, key) {
+        const descriptor = Reflect.getOwnPropertyDescriptor(target, key);
+        if (key === '0' && descriptor) return { ...descriptor, value: reads++ === 0 ? 0 : 100001 };
+        return descriptor;
+      },
+    });
+    const result = compareCompositeStress({ ...policy, baseline: { ...policy.baseline, inflationBasisPoints: values } });
+    expect(reads).toBe(1);
+    expect(result.policy.baseline.inflationBasisPoints[0]).toBe(0);
+  });
+
+  it('rejects a policy accessor without invoking it', () => {
+    const source = structuredClone(policy);
+    Object.defineProperty(source, 'openingCash', { get() { throw new Error('getter invoked'); }, enumerable: true });
+    expect(() => compareCompositeStress(source)).toThrow('Unsupported or unsafe');
+  });
+
+  it('rejects differing snapshot path lengths even with a deceptive proxy', () => {
+    const values = new Proxy([0], { get(target, key, receiver) { return key === 'length' ? 3 : Reflect.get(target, key, receiver); } });
+    expect(() => compareCompositeStress({ ...policy, stress: { inflationBasisPoints: values, returnBasisPoints: values } })).toThrow('Unsupported or unsafe');
+  });
+
   it('rejects unsupported, malformed, inconsistent and unsafe inputs or outputs', () => {
     for (const extra of [{ tax: 0 }, { fees: 0 }, { pension: 0 }, { assetId: 'ETF' }]) expect(() => compareCompositeStress({ ...policy, ...extra })).toThrow();
     for (const invalid of [[], [-10000], [NaN], [100001], Array(1)]) {
