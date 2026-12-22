@@ -4,13 +4,19 @@ import { SimulationEngine } from '@/core/usecases/SimulationEngine';
 import { computeCompositeStress } from '@/core/usecases/dashboard/computeCompositeStress';
 
 const plan: SimulationParams = {
-  userProfile: { currentAge: 60, retirementAge: 60, expectancy: 60, targetMonthlySpending: 0 },
+  userProfile: { currentAge: 60, retirementAge: 60, expectancy: 62, targetMonthlySpending: 0 },
   assets: [{ id: 'a', type: 'etf', ticker: 'A', name: 'A', quantity: 1, averagePrice: 1_000_000_000,
     totalReturn: 20, dividendYield: 0, monthlyContribution: 0, reinvestDividend: false, currency: 'KRW', assetMarket: 'KR_ETF' }],
   nationalPension: { expectedMonthlyAmount: 0 }, privatePensions: [], otherIncomes: [],
   inflationRate: 2, inflationMode: 'nominal', baseExchangeRate: 1350,
   exchangeScenario: 'base', displayCurrency: 'KRW',
 };
+
+test.each([59, 60, 61])('rejects a stress window extending beyond expectancy (%i)', (expectancy) => {
+  const p = structuredClone(plan);
+  p.userProfile.expectancy = expectancy;
+  expect(() => computeCompositeStress(p, new SimulationEngine())).toThrow('Unsupported composite stress input');
+});
 
 test('deflates each nominal closing balance by its own end-of-year price level', () => {
   const before = structuredClone(plan);
@@ -29,16 +35,39 @@ test('uses inclusive stress years and preserves accumulated prices afterward', (
   result.stressYears.forEach((row, i) => expect(row.closingRealAssets).toBeCloseTo(1e9 * nominal[i] / prices[i], 2));
 });
 
-test('deflates annual shortage by opening prices', () => {
+test.each(['plan', 'userProfile', 'asset', 'nationalPension'] as const)('rejects inherited properties on %s', (part) => {
   const p = structuredClone(plan);
-  p.assets[0].averagePrice = 0;
+  const target = part === 'plan' ? p : part === 'asset' ? p.assets[0] : p[part];
+  Object.setPrototypeOf(target, { spendingStrategy: 'dividend_only' });
+  expect(() => computeCompositeStress(p, new SimulationEngine())).toThrow('Unsupported composite stress input');
+});
+
+test.each([
+  { quantity: 1, averagePrice: 0.00001 },
+  { quantity: 0.5, averagePrice: 1 },
+  { quantity: 2, averagePrice: Number.MAX_SAFE_INTEGER },
+  { quantity: 1, averagePrice: Number.MAX_SAFE_INTEGER + 1 },
+])('rejects fractional or unsafe won inputs and valuations %#', ({ quantity, averagePrice }) => {
+  const p = structuredClone(plan);
+  Object.assign(p.assets[0], { quantity, averagePrice });
+  expect(() => computeCompositeStress(p, new SimulationEngine())).toThrow('Unsupported composite stress input');
+});
+
+test('rejects an unexpected taxable account withdrawal even with zero spending', () => {
+  const engine = new SimulationEngine();
+  const original = engine.runSingle.bind(engine);
+  engine.runSingle = (...args) => {
+    const result = original(...args);
+    result.yearlyResults[0].generalAssetWithdrawal = 1;
+    return result;
+  };
+  expect(() => computeCompositeStress(structuredClone(plan), engine)).toThrow('Unsupported composite stress input');
+});
+
+test('rejects spending because ETF sale tax classification is not verified', () => {
+  const p = structuredClone(plan);
   p.userProfile = { currentAge: 59, retirementAge: 60, expectancy: 63, targetMonthlySpending: 1_000_000 };
-  const result = computeCompositeStress(p, new SimulationEngine());
-  expect(result.stressYears.map(row => row.annualRealShortage)).toEqual([
-    0, expect.closeTo(12_000_000, 5), expect.closeTo(12_000_000, 5),
-    expect.closeTo(12_000_000, 5), expect.closeTo(12 * Math.round(1_000_000 * 1.02 * 1.05 ** 3) / (1.02 * 1.05 ** 3), 5),
-  ]);
-  expect(result.stress).toEqual({ age: 60, monthlyAmount: expect.closeTo(1_000_000, 5) });
+  expect(() => computeCompositeStress(p, new SimulationEngine())).toThrow('Unsupported composite stress input');
 });
 
 test('does not improve a nominal return already below the cap', () => {

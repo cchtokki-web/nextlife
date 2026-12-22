@@ -6,7 +6,8 @@ import { priceLevelAtAge, type EconomicStressWindow } from '../scenario/economic
 export function computeCompositeStress(plan: SimulationParams, engine: SimulationEngine) {
   const fail = (): never => { throw new Error('Unsupported composite stress input'); };
   const keys = (value: object, allowed: string[]) => {
-    if (Object.keys(value).some((key) => !allowed.includes(key))) fail();
+    if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype ||
+        Reflect.ownKeys(value).some((key) => typeof key !== 'string' || !allowed.includes(key))) fail();
   };
   if (!plan || typeof plan !== 'object' || !plan.userProfile || !Array.isArray(plan.assets)) fail();
   keys(plan, ['userProfile', 'assets', 'nationalPension', 'privatePensions', 'isaAccounts', 'otherIncomes',
@@ -14,8 +15,8 @@ export function computeCompositeStress(plan: SimulationParams, engine: Simulatio
   keys(plan.userProfile, ['currentAge', 'retirementAge', 'expectancy', 'targetMonthlySpending']);
   const { currentAge, retirementAge, expectancy, targetMonthlySpending } = plan.userProfile;
   if (![currentAge, retirementAge, expectancy].every(Number.isSafeInteger) || currentAge < 0 ||
-      retirementAge < 0 || retirementAge > 120 || expectancy > 120 || expectancy < currentAge ||
-      !Number.isFinite(targetMonthlySpending) || targetMonthlySpending < 0 ||
+      retirementAge < currentAge || retirementAge + 2 > expectancy || expectancy > 120 ||
+      targetMonthlySpending !== 0 ||
       !Number.isFinite(plan.inflationRate) || plan.inflationRate <= -100 ||
       plan.inflationMode !== 'nominal' || plan.displayCurrency !== 'KRW' ||
       !Number.isFinite(plan.baseExchangeRate) || plan.baseExchangeRate <= 0 || plan.exchangeScenario !== 'base' ||
@@ -32,8 +33,8 @@ export function computeCompositeStress(plan: SimulationParams, engine: Simulatio
   if (asset.currency !== 'KRW' || asset.assetMarket !== 'KR_ETF' ||
       (asset.type !== 'stock' && asset.type !== 'etf') ||
       !Number.isFinite(asset.quantity) || asset.quantity < 0 ||
-      !Number.isFinite(asset.averagePrice) || asset.averagePrice < 0 ||
-      !Number.isFinite(asset.quantity * asset.averagePrice) ||
+      !Number.isSafeInteger(asset.averagePrice) || asset.averagePrice < 0 ||
+      !Number.isSafeInteger(asset.quantity * asset.averagePrice) ||
       !Number.isFinite(asset.totalReturn) || asset.totalReturn < -100 ||
       asset.dividendYield !== 0 || asset.monthlyContribution !== 0 ||
       typeof asset.reinvestDividend !== 'boolean') fail();
@@ -47,7 +48,8 @@ export function computeCompositeStress(plan: SimulationParams, engine: Simulatio
     return rows.map((row, index) => {
       if (row.age !== currentAge + index || row.taxes !== 0 || row.healthInsurancePaid !== 0 ||
           row.healthcareSpending !== 0 || row.dividendIncome !== 0 || row.nationalPensionIncome !== 0 ||
-          row.privatePensionIncome !== 0 || row.otherIncome !== 0 || row.ledger?.externalIncome.contributions !== 0) fail();
+          row.privatePensionIncome !== 0 || row.otherIncome !== 0 || row.generalAssetWithdrawal !== 0 ||
+          row.ledger?.internalWithdrawals.taxableAccount !== 0 || row.ledger?.externalIncome.contributions !== 0) fail();
       const openingPrice = priceLevelAtAge(plan.inflationRate, currentAge, row.age, stress);
       const closingPrice = priceLevelAtAge(plan.inflationRate, currentAge, row.age + 1, stress);
       const closingRealAssets = row.totalAssets / closingPrice;
