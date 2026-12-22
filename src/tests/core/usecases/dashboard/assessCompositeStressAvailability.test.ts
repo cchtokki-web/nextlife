@@ -65,3 +65,37 @@ test('a sparse single-asset array does not pass screening', () => {
   plan.assets = new Array(1);
   expect(assessCompositeStressAvailability(plan).inputCompatible).toBe(false);
 });
+
+test('inherited array indices cannot fill an asset hole', () => {
+  const plan = structuredClone(supported);
+  plan.assets = new Array(1);
+  Object.defineProperty(Array.prototype, '0', { value: supported.assets[0], configurable: true, writable: true });
+  try { expect(assessCompositeStressAvailability(plan).inputCompatible).toBe(false); }
+  finally { delete (Array.prototype as unknown as Record<string, unknown>)[0]; }
+});
+
+test.each(['plan', 'asset', 'index'] as const)('rejects %s accessor without invoking it', (part) => {
+  const plan = structuredClone(supported);
+  const target = part === 'plan' ? plan : part === 'asset' ? plan.assets[0] : plan.assets;
+  const key = part === 'plan' ? 'inflationRate' : part === 'asset' ? 'quantity' : '0';
+  let calls = 0;
+  Object.defineProperty(target, key, { configurable: true, enumerable: true, get() { calls++; throw Error('getter'); } });
+  expect(assessCompositeStressAvailability(plan).inputCompatible).toBe(false);
+  expect(calls).toBe(0);
+});
+
+test('proxy trap errors fail closed', () => {
+  const plan = new Proxy(structuredClone(supported), { ownKeys() { throw Error('trap'); } });
+  expect(assessCompositeStressAvailability(plan).inputCompatible).toBe(false);
+});
+
+test('invalid reinvest flag and asset tax metadata have actionable paths', () => {
+  const plan = structuredClone(supported);
+  (plan.assets[0] as unknown as Record<string, unknown>).reinvestDividend = 'yes';
+  (plan.assets[0] as unknown as Record<string, unknown>).taxCategory = 'unknown';
+  const reasons = assessCompositeStressAvailability(plan).reasons;
+  expect(reasons).toEqual(expect.arrayContaining([
+    expect.objectContaining({ path: 'assets[0].reinvestDividend', message: expect.stringMatching(/boolean/i) }),
+    expect.objectContaining({ path: 'assets[0].taxCategory', code: 'TAX_UNVERIFIED' }),
+  ]));
+});

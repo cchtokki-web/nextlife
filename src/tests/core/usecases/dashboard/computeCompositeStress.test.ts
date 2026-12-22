@@ -26,6 +26,56 @@ test('deflates each nominal closing balance by its own end-of-year price level',
   expect(plan).toEqual(before);
 });
 
+test('rejects an accessor before calling the engine', () => {
+  const p = structuredClone(plan);
+  let calls = 0;
+  Object.defineProperty(p.assets, '0', { get() { calls++; return plan.assets[0]; } });
+  const engine = new SimulationEngine();
+  engine.runSingle = () => { throw Error('engine called'); };
+  expect(() => computeCompositeStress(p, engine)).toThrow('Unsupported composite stress input');
+  expect(calls).toBe(0);
+});
+
+test('rejects proxy trap failures before calling the engine', () => {
+  const p = new Proxy(structuredClone(plan), { getOwnPropertyDescriptor() { throw Error('trap'); } });
+  const engine = new SimulationEngine();
+  engine.runSingle = () => { throw Error('engine called'); };
+  expect(() => computeCompositeStress(p, engine)).toThrow('Unsupported composite stress input');
+});
+
+test('rejects a custom array iterator without invoking it', () => {
+  const p = structuredClone(plan);
+  let calls = 0;
+  Object.defineProperty(p.assets, Symbol.iterator, { value: function* () { calls++; yield plan.assets[0]; } });
+  const engine = new SimulationEngine();
+  engine.runSingle = () => { throw Error('engine called'); };
+  expect(() => computeCompositeStress(p, engine)).toThrow('Unsupported composite stress input');
+  expect(calls).toBe(0);
+});
+
+test('passes a detached validated snapshot to the engine', () => {
+  const p = structuredClone(plan);
+  const engine = new SimulationEngine();
+  const original = engine.runSingle.bind(engine);
+  engine.runSingle = (...args) => {
+    expect(args[0]).not.toBe(p);
+    expect(args[0].assets[0]).not.toBe(p.assets[0]);
+    return original(...args);
+  };
+  computeCompositeStress(p, engine);
+});
+
+test('rejects a sparse inherited asset before calling the engine', () => {
+  const p = structuredClone(plan);
+  p.assets = new Array(1);
+  Object.defineProperty(Array.prototype, '0', { value: plan.assets[0], configurable: true, writable: true });
+  try {
+    const engine = new SimulationEngine();
+    engine.runSingle = () => { throw Error('engine called'); };
+    expect(() => computeCompositeStress(p, engine)).toThrow('Unsupported composite stress input');
+  } finally { delete (Array.prototype as unknown as Record<string, unknown>)[0]; }
+});
+
 test('uses inclusive stress years and preserves accumulated prices afterward', () => {
   const p = structuredClone(plan);
   p.userProfile = { currentAge: 59, retirementAge: 60, expectancy: 64, targetMonthlySpending: 0 };

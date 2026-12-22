@@ -1,10 +1,18 @@
 import type { SimulationParams } from '@/core/entities/types';
 import { SimulationEngine } from '../SimulationEngine';
 import { priceLevelAtAge, type EconomicStressWindow } from '../scenario/economicStressWindow';
+import { snapshotCompositeStressInput } from './snapshotCompositeStressInput';
+import { assessCompositeStressAvailability } from './assessCompositeStressAvailability';
 
 /** Isolated calculation, not a forecast or a production-facing recommendation. */
 export function computeCompositeStress(plan: SimulationParams, engine: SimulationEngine) {
   const fail = (): never => { throw new Error('Unsupported composite stress input'); };
+  try {
+    plan = snapshotCompositeStressInput(plan);
+    if (!assessCompositeStressAvailability(plan).inputCompatible) fail();
+  } catch {
+    fail();
+  }
   const keys = (value: object, allowed: string[]) => {
     if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype ||
         Reflect.ownKeys(value).some((key) => typeof key !== 'string' || !allowed.includes(key))) fail();
