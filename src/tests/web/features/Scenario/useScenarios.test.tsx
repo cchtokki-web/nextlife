@@ -162,6 +162,463 @@ describe('load isolation and duplicate defaults', () => {
   });
 });
 
+describe('handleRestoreKey account-switch invalidation', () => {
+  const keyNameFor = (id: string) => `nextlife_e2ee_key_${id}`;
+  const backedUpNameFor = (id: string) => `nextlife_e2ee_backed_up_${id}`;
+  const switchTo = (rerender: () => void, id: string) => {
+    sessionState.data = { user: { id } };
+    sessionState.status = 'authenticated';
+    rerender();
+  };
+  // A has an encrypted scenario and no stored key, so it waits in needsKeyRestore.
+  // The returned promise stays pending until the deferred decrypt settles.
+  const startDelayedRestore = async (result: { current: ReturnType<typeof useScenarios> }, rerender: () => void) => {
+    let resolveDecrypt!: (value: SimulationParams) => void;
+    let rejectDecrypt!: (reason?: unknown) => void;
+    decryptData.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      resolveDecrypt = resolve;
+      rejectDecrypt = reject;
+    }));
+    let restorePromise: Promise<boolean> | undefined;
+    act(() => { restorePromise = result.current.handleRestoreKey('ABC123'); });
+    await waitFor(() => expect(resolveDecrypt).toBeDefined());
+    return { restorePromise: restorePromise!, resolveDecrypt, rejectDecrypt, rerender };
+  };
+  const makeAlertSpy = () => vi.spyOn(window, 'alert').mockImplementation(() => {});
+  const keyStorageWrites = (writes: ReturnType<typeof vi.spyOn<Storage, 'setItem'>>) =>
+    writes.mock.calls.filter(([key]) =>
+      [keyNameFor(USER_ID), backedUpNameFor(USER_ID), keyNameFor('user-2'), backedUpNameFor('user-2')].includes(key));
+  const bStateOf = (result: { current: ReturnType<typeof useScenarios> }) => ({
+    localKey: result.current.localKey,
+    needsKeyRestore: result.current.needsKeyRestore,
+    restoreError: result.current.restoreError,
+    restoreUnverifiable: result.current.restoreUnverifiable,
+    scenarios: result.current.scenarios.length,
+  });
+  const encryptedBody = () => ({
+    data: [{ id: 's1', name: 'x', isDefault: true, data: encrypted }],
+    e2eeEnabled: true,
+    securityKeyResetPending: false,
+  });
+  const okResponse = (body: unknown = encryptedBody()) =>
+    ({ ok: true, json: async () => body } as unknown as Response);
+  // The restore's own /api/scenarios call is the first one against the replacement
+  // fetch; later calls (B's load after a switch) answer with an encrypted payload
+  // so B waits for a key instead of issuing one and writing storage.
+  const startDeferredFetchRestore = async (
+    result: { current: ReturnType<typeof useScenarios> },
+  ) => {
+    let settleFetch!: { resolve: (value: Response) => void; reject: (reason?: unknown) => void };
+    let restoreCalls = 0;
+    vi.stubGlobal('fetch', vi.fn((url: string) => {
+      if (url === '/api/scenarios' && restoreCalls === 0) {
+        restoreCalls += 1;
+        return new Promise<Response>((resolve, reject) => { settleFetch = { resolve, reject }; });
+      }
+      return Promise.resolve(okResponse());
+    }));
+    let restorePromise: Promise<boolean> | undefined;
+    act(() => { restorePromise = result.current.handleRestoreKey('ABC123'); });
+    await waitFor(() => expect(settleFetch).toBeDefined());
+    return { restorePromise: restorePromise!, settleFetch };
+  };
+  const startDeferredJsonRestore = async (
+    result: { current: ReturnType<typeof useScenarios> },
+  ) => {
+    let settleJson!: { resolve: (value: unknown) => void; reject: (reason?: unknown) => void };
+    let restoreCalls = 0;
+    vi.stubGlobal('fetch', vi.fn((url: string) => {
+      if (url === '/api/scenarios' && restoreCalls === 0) {
+        restoreCalls += 1;
+        return Promise.resolve({
+          ok: true,
+          json: () => new Promise((resolve, reject) => { settleJson = { resolve, reject }; }),
+        } as unknown as Response);
+      }
+      return Promise.resolve(okResponse());
+    }));
+    let restorePromise: Promise<boolean> | undefined;
+    act(() => { restorePromise = result.current.handleRestoreKey('ABC123'); });
+    await waitFor(() => expect(settleJson).toBeDefined());
+    return { restorePromise: restorePromise!, settleJson };
+  };
+
+  test('a late successful restore for A does not write A keys or change B UI state', async () => {
+    signedIn();
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': { data: [{ id: 's1', name: 'x', isDefault: true, data: encrypted }], e2eeEnabled: true } }));
+    const { result, rerender } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.needsKeyRestore).toBe(true));
+    const { restorePromise, resolveDecrypt } = await startDelayedRestore(result, rerender);
+    switchTo(rerender, 'user-2');
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+    const bState = { localKey: result.current.localKey, needsKeyRestore: result.current.needsKeyRestore, restoreError: result.current.restoreError, scenarios: result.current.scenarios.length };
+    let restored: boolean | undefined;
+    await act(async () => { resolveDecrypt(initialParams); restored = await restorePromise; });
+    expect(restored).toBe(false);
+    expect(localStorage.getItem(keyNameFor(USER_ID))).toBeNull();
+    expect(localStorage.getItem(backedUpNameFor(USER_ID))).toBeNull();
+    expect(localStorage.getItem(keyNameFor('user-2'))).toBeNull();
+    expect(result.current.localKey).toBe(bState.localKey);
+    expect(result.current.needsKeyRestore).toBe(bState.needsKeyRestore);
+    expect(result.current.restoreError).toBe(bState.restoreError);
+    expect(result.current.scenarios).toHaveLength(bState.scenarios);
+  });
+
+  test('a late failed restore for A does not show an error on B', async () => {
+    signedIn();
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': { data: [{ id: 's1', name: 'x', isDefault: true, data: encrypted }], e2eeEnabled: true } }));
+    const { result, rerender } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.needsKeyRestore).toBe(true));
+    const { restorePromise, rejectDecrypt } = await startDelayedRestore(result, rerender);
+    switchTo(rerender, 'user-2');
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+    let restored: boolean | undefined;
+    await act(async () => { rejectDecrypt(new Error('bad key')); restored = await restorePromise; });
+    expect(restored).toBe(false);
+    expect(result.current.restoreError).toBeNull();
+    expect(result.current.needsKeyRestore).toBe(true);
+    expect(localStorage.getItem(keyNameFor(USER_ID))).toBeNull();
+    expect(localStorage.getItem(keyNameFor('user-2'))).toBeNull();
+  });
+
+  test('A to B to A still invalidates the first restore', async () => {
+    signedIn();
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': { data: [{ id: 's1', name: 'x', isDefault: true, data: encrypted }], e2eeEnabled: true } }));
+    const { result, rerender } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.needsKeyRestore).toBe(true));
+    const alertSpy = makeAlertSpy();
+    const writes = vi.spyOn(Storage.prototype, 'setItem');
+    const { restorePromise, resolveDecrypt } = await startDelayedRestore(result, rerender);
+    switchTo(rerender, 'user-2');
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+    switchTo(rerender, USER_ID);
+    await waitFor(() => expect(result.current.needsKeyRestore).toBe(true));
+    let restored: boolean | undefined;
+    await act(async () => { resolveDecrypt(initialParams); restored = await restorePromise; });
+    expect(restored).toBe(false);
+    expect(alertSpy).not.toHaveBeenCalled();
+    expect(keyStorageWrites(writes)).toEqual([]);
+    expect(localStorage.getItem(keyNameFor(USER_ID))).toBeNull();
+    expect(localStorage.getItem(backedUpNameFor(USER_ID))).toBeNull();
+    expect(localStorage.getItem(keyNameFor('user-2'))).toBeNull();
+    expect(localStorage.getItem(backedUpNameFor('user-2'))).toBeNull();
+    expect(result.current.localKey).toBeNull();
+    expect(result.current.needsKeyRestore).toBe(true);
+    writes.mockRestore();
+    alertSpy.mockRestore();
+  });
+
+  test('two encrypted scenarios: first decrypt fails and second succeeds after A to B switch', async () => {
+    signedIn();
+    const aBody = {
+      data: [
+        { id: 's1', name: 'first', isDefault: true, data: encrypted },
+        { id: 's2', name: 'second', isDefault: false, data: encrypted },
+      ],
+      e2eeEnabled: true,
+      securityKeyResetPending: false,
+    };
+    const bBody = {
+      data: [
+        { id: 'b1', name: 'B-first', isDefault: false, data: encrypted },
+        { id: 'b2', name: 'B-second', isDefault: false, data: encrypted },
+      ],
+      e2eeEnabled: true,
+      securityKeyResetPending: false,
+    };
+    // The first two /api/scenarios GETs are A's load and the restore's own fetch.
+    // Every later call — B's load and any unrelated fetch (e.g. /api/etfs) —
+    // goes through the original mockFetch helper with B's normal response.
+    const baseFetch = mockFetch({ '/api/scenarios': bBody });
+    let scenarioCalls = 0;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/scenarios' && !init?.method && scenarioCalls < 2) {
+        scenarioCalls += 1;
+        return { ok: true, json: async () => aBody } as unknown as Response;
+      }
+      return baseFetch(url, init);
+    }));
+    const { result, rerender } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.needsKeyRestore).toBe(true));
+    let resolveSecond!: (value: SimulationParams) => void;
+    decryptData
+      .mockRejectedValueOnce(new Error('first decrypt failed'))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveSecond = resolve; }));
+    const alertSpy = makeAlertSpy();
+    const writes = vi.spyOn(Storage.prototype, 'setItem');
+    let restorePromise: Promise<boolean> | undefined;
+    act(() => { restorePromise = result.current.handleRestoreKey('ABC123'); });
+    await waitFor(() => expect(resolveSecond).toBeDefined());
+    switchTo(rerender, 'user-2');
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+    const before = bStateOf(result);
+    const bScenarios = result.current.scenarios.map(s => ({
+      id: s.id,
+      name: s.name,
+      data: JSON.parse(JSON.stringify(s.data)) as SimulationParams,
+    }));
+    expect(bScenarios).toEqual([
+      { id: 'b1', name: 'B-first', data: initialParams },
+      { id: 'b2', name: 'B-second', data: initialParams },
+    ]);
+    let restored: boolean | undefined;
+    await act(async () => { resolveSecond(initialParams); restored = await restorePromise; });
+    expect(restored).toBe(false);
+    expect(result.current.scenarios.map(s => ({
+      id: s.id,
+      name: s.name,
+      data: JSON.parse(JSON.stringify(s.data)) as SimulationParams,
+    }))).toEqual(bScenarios);
+    expect(alertSpy).not.toHaveBeenCalled();
+    expect(keyStorageWrites(writes)).toEqual([]);
+    expect(localStorage.getItem(keyNameFor(USER_ID))).toBeNull();
+    expect(localStorage.getItem(backedUpNameFor(USER_ID))).toBeNull();
+    expect(localStorage.getItem(keyNameFor('user-2'))).toBeNull();
+    expect(localStorage.getItem(backedUpNameFor('user-2'))).toBeNull();
+    expect(bStateOf(result)).toEqual(before);
+    writes.mockRestore();
+    alertSpy.mockRestore();
+  });
+
+  test('fetch pending across A to B switch: late success does not touch B or write keys', async () => {
+    signedIn();
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': { data: [{ id: 's1', name: 'x', isDefault: true, data: encrypted }], e2eeEnabled: true } }));
+    const { result, rerender } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.needsKeyRestore).toBe(true));
+    const alertSpy = makeAlertSpy();
+    const writes = vi.spyOn(Storage.prototype, 'setItem');
+    const { restorePromise, settleFetch } = await startDeferredFetchRestore(result);
+    switchTo(rerender, 'user-2');
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+    const before = bStateOf(result);
+    let restored: boolean | undefined;
+    await act(async () => { settleFetch.resolve(okResponse()); restored = await restorePromise; });
+    expect(restored).toBe(false);
+    expect(bStateOf(result)).toEqual(before);
+    expect(alertSpy).not.toHaveBeenCalled();
+    expect(keyStorageWrites(writes)).toEqual([]);
+    expect(localStorage.getItem(keyNameFor(USER_ID))).toBeNull();
+    expect(localStorage.getItem(backedUpNameFor(USER_ID))).toBeNull();
+    expect(localStorage.getItem(keyNameFor('user-2'))).toBeNull();
+    expect(localStorage.getItem(backedUpNameFor('user-2'))).toBeNull();
+    writes.mockRestore();
+    alertSpy.mockRestore();
+  });
+
+  test('fetch pending across A to B switch: late rejection does not show an error on B', async () => {
+    signedIn();
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': { data: [{ id: 's1', name: 'x', isDefault: true, data: encrypted }], e2eeEnabled: true } }));
+    const { result, rerender } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.needsKeyRestore).toBe(true));
+    const alertSpy = makeAlertSpy();
+    const writes = vi.spyOn(Storage.prototype, 'setItem');
+    const { restorePromise, settleFetch } = await startDeferredFetchRestore(result);
+    switchTo(rerender, 'user-2');
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+    const before = bStateOf(result);
+    let restored: boolean | undefined;
+    await act(async () => { settleFetch.reject(new Error('offline')); restored = await restorePromise; });
+    expect(restored).toBe(false);
+    expect(bStateOf(result)).toEqual(before);
+    expect(result.current.restoreError).toBeNull();
+    expect(alertSpy).not.toHaveBeenCalled();
+    expect(keyStorageWrites(writes)).toEqual([]);
+    expect(localStorage.getItem(keyNameFor(USER_ID))).toBeNull();
+    expect(localStorage.getItem(backedUpNameFor(USER_ID))).toBeNull();
+    expect(localStorage.getItem(keyNameFor('user-2'))).toBeNull();
+    expect(localStorage.getItem(backedUpNameFor('user-2'))).toBeNull();
+    writes.mockRestore();
+    alertSpy.mockRestore();
+  });
+
+  test('response.json pending across A to B switch: late success does not touch B or write keys', async () => {
+    signedIn();
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': { data: [{ id: 's1', name: 'x', isDefault: true, data: encrypted }], e2eeEnabled: true } }));
+    const { result, rerender } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.needsKeyRestore).toBe(true));
+    const alertSpy = makeAlertSpy();
+    const writes = vi.spyOn(Storage.prototype, 'setItem');
+    const { restorePromise, settleJson } = await startDeferredJsonRestore(result);
+    switchTo(rerender, 'user-2');
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+    const before = bStateOf(result);
+    let restored: boolean | undefined;
+    await act(async () => { settleJson.resolve(encryptedBody()); restored = await restorePromise; });
+    expect(restored).toBe(false);
+    expect(bStateOf(result)).toEqual(before);
+    expect(alertSpy).not.toHaveBeenCalled();
+    expect(keyStorageWrites(writes)).toEqual([]);
+    expect(localStorage.getItem(keyNameFor(USER_ID))).toBeNull();
+    expect(localStorage.getItem(backedUpNameFor(USER_ID))).toBeNull();
+    expect(localStorage.getItem(keyNameFor('user-2'))).toBeNull();
+    expect(localStorage.getItem(backedUpNameFor('user-2'))).toBeNull();
+    writes.mockRestore();
+    alertSpy.mockRestore();
+  });
+
+  test('response.json pending across A to B switch: late rejection does not show an error on B', async () => {
+    signedIn();
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': { data: [{ id: 's1', name: 'x', isDefault: true, data: encrypted }], e2eeEnabled: true } }));
+    const { result, rerender } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.needsKeyRestore).toBe(true));
+    const alertSpy = makeAlertSpy();
+    const writes = vi.spyOn(Storage.prototype, 'setItem');
+    const { restorePromise, settleJson } = await startDeferredJsonRestore(result);
+    switchTo(rerender, 'user-2');
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+    const before = bStateOf(result);
+    let restored: boolean | undefined;
+    await act(async () => { settleJson.reject(new Error('bad json')); restored = await restorePromise; });
+    expect(restored).toBe(false);
+    expect(bStateOf(result)).toEqual(before);
+    expect(result.current.restoreError).toBeNull();
+    expect(alertSpy).not.toHaveBeenCalled();
+    expect(keyStorageWrites(writes)).toEqual([]);
+    expect(localStorage.getItem(keyNameFor(USER_ID))).toBeNull();
+    expect(localStorage.getItem(backedUpNameFor(USER_ID))).toBeNull();
+    expect(localStorage.getItem(keyNameFor('user-2'))).toBeNull();
+    expect(localStorage.getItem(backedUpNameFor('user-2'))).toBeNull();
+    writes.mockRestore();
+    alertSpy.mockRestore();
+  });
+
+  test('fetch pending across unmount: late success writes nothing and does not alert', async () => {
+    signedIn();
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': { data: [{ id: 's1', name: 'x', isDefault: true, data: encrypted }], e2eeEnabled: true } }));
+    const { result, unmount } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.needsKeyRestore).toBe(true));
+    const alertSpy = makeAlertSpy();
+    const writes = vi.spyOn(Storage.prototype, 'setItem');
+    const { restorePromise, settleFetch } = await startDeferredFetchRestore(result);
+    act(() => unmount());
+    let restored: boolean | undefined;
+    await act(async () => { settleFetch.resolve(okResponse()); restored = await restorePromise; });
+    expect(restored).toBe(false);
+    expect(alertSpy).not.toHaveBeenCalled();
+    expect(keyStorageWrites(writes)).toEqual([]);
+    expect(localStorage.getItem(keyNameFor(USER_ID))).toBeNull();
+    expect(localStorage.getItem(backedUpNameFor(USER_ID))).toBeNull();
+    writes.mockRestore();
+    alertSpy.mockRestore();
+  });
+
+  test('fetch pending across unmount: late rejection writes nothing and does not alert', async () => {
+    signedIn();
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': { data: [{ id: 's1', name: 'x', isDefault: true, data: encrypted }], e2eeEnabled: true } }));
+    const { result, unmount } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.needsKeyRestore).toBe(true));
+    const alertSpy = makeAlertSpy();
+    const writes = vi.spyOn(Storage.prototype, 'setItem');
+    const { restorePromise, settleFetch } = await startDeferredFetchRestore(result);
+    act(() => unmount());
+    let restored: boolean | undefined;
+    await act(async () => { settleFetch.reject(new Error('offline')); restored = await restorePromise; });
+    expect(restored).toBe(false);
+    expect(consoleError).not.toHaveBeenCalled();
+    expect(alertSpy).not.toHaveBeenCalled();
+    expect(keyStorageWrites(writes)).toEqual([]);
+    expect(localStorage.getItem(keyNameFor(USER_ID))).toBeNull();
+    expect(localStorage.getItem(backedUpNameFor(USER_ID))).toBeNull();
+    writes.mockRestore();
+    alertSpy.mockRestore();
+  });
+
+  test('decrypt pending across unmount: late success writes nothing and does not alert', async () => {
+    signedIn();
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': { data: [{ id: 's1', name: 'x', isDefault: true, data: encrypted }], e2eeEnabled: true } }));
+    const { result, rerender, unmount } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.needsKeyRestore).toBe(true));
+    const alertSpy = makeAlertSpy();
+    const writes = vi.spyOn(Storage.prototype, 'setItem');
+    const { restorePromise, resolveDecrypt } = await startDelayedRestore(result, rerender);
+    act(() => unmount());
+    let restored: boolean | undefined;
+    await act(async () => { resolveDecrypt(initialParams); restored = await restorePromise; });
+    expect(restored).toBe(false);
+    expect(alertSpy).not.toHaveBeenCalled();
+    expect(keyStorageWrites(writes)).toEqual([]);
+    expect(localStorage.getItem(keyNameFor(USER_ID))).toBeNull();
+    expect(localStorage.getItem(backedUpNameFor(USER_ID))).toBeNull();
+    writes.mockRestore();
+    alertSpy.mockRestore();
+  });
+
+  test('decrypt pending across unmount: late rejection writes nothing and does not alert', async () => {
+    signedIn();
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': {
+      data: [
+        { id: 's1', name: 'first', isDefault: true, data: encrypted },
+        { id: 's2', name: 'second', isDefault: false, data: encrypted },
+      ],
+      e2eeEnabled: true,
+    } }));
+    const { result, unmount } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.needsKeyRestore).toBe(true));
+    const alertSpy = makeAlertSpy();
+    const writes = vi.spyOn(Storage.prototype, 'setItem');
+    let rejectDecrypt!: (reason?: unknown) => void;
+    decryptData.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectDecrypt = reject; }));
+    let restorePromise: Promise<boolean> | undefined;
+    act(() => { restorePromise = result.current.handleRestoreKey('ABC123'); });
+    await waitFor(() => expect(rejectDecrypt).toBeDefined());
+    act(() => unmount());
+    let restored: boolean | undefined;
+    await act(async () => { rejectDecrypt(new Error('bad key')); restored = await restorePromise; });
+    expect(restored).toBe(false);
+    expect(decryptData).toHaveBeenCalledTimes(1);
+    expect(alertSpy).not.toHaveBeenCalled();
+    expect(keyStorageWrites(writes)).toEqual([]);
+    expect(localStorage.getItem(keyNameFor(USER_ID))).toBeNull();
+    expect(localStorage.getItem(backedUpNameFor(USER_ID))).toBeNull();
+    writes.mockRestore();
+    alertSpy.mockRestore();
+  });
+
+  test('pendingLegacyData restore completing after a switch does not touch B or write A keys', async () => {
+    signedIn();
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': { data: [], pendingLegacyData: encrypted, e2eeEnabled: true, securityKeyResetPending: true } }));
+    const { result, rerender } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.needsKeyRestore).toBe(true));
+    const { restorePromise, resolveDecrypt } = await startDelayedRestore(result, rerender);
+    switchTo(rerender, 'user-2');
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+    let restored: boolean | undefined;
+    await act(async () => { resolveDecrypt(initialParams); restored = await restorePromise; });
+    expect(restored).toBe(false);
+    expect(localStorage.getItem(keyNameFor(USER_ID))).toBeNull();
+    expect(result.current.localKey).toBeNull();
+  });
+
+  test('pendingLegacyData restore failing after a switch does not show an error on B', async () => {
+    signedIn();
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': { data: [], pendingLegacyData: encrypted, e2eeEnabled: true, securityKeyResetPending: true } }));
+    const { result, rerender } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.needsKeyRestore).toBe(true));
+    const { restorePromise, rejectDecrypt } = await startDelayedRestore(result, rerender);
+    switchTo(rerender, 'user-2');
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+    let restored: boolean | undefined;
+    await act(async () => { rejectDecrypt(new Error('bad key')); restored = await restorePromise; });
+    expect(restored).toBe(false);
+    expect(result.current.restoreError).toBeNull();
+    expect(localStorage.getItem(keyNameFor(USER_ID))).toBeNull();
+  });
+
+  test('a delayed restore on the same account still succeeds', async () => {
+    signedIn();
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': { data: [{ id: 's1', name: 'x', isDefault: true, data: encrypted }], e2eeEnabled: true } }));
+    const { result, rerender } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.needsKeyRestore).toBe(true));
+    const { restorePromise, resolveDecrypt } = await startDelayedRestore(result, rerender);
+    let restored: boolean | undefined;
+    await act(async () => { resolveDecrypt(initialParams); restored = await restorePromise; });
+    expect(restored).toBe(true);
+    expect(localStorage.getItem(keyNameFor(USER_ID))).toBe('ABC123');
+    expect(localStorage.getItem(backedUpNameFor(USER_ID))).toBe('true');
+    expect(result.current.localKey).toBe('ABC123');
+  });
+});
+
 describe('pending reset issuance safety', () => {
   test('encrypted pending legacy can be restored with the existing key without writes', async () => {
     const { webcrypto } = await import('node:crypto');

@@ -1390,12 +1390,15 @@ export function useScenarios() {
         for (const s of encryptedItems) {
           try {
             await decryptData(s.data as EncryptedData, cleanKey, userId);
+            if (generation !== restoreGeneration.current) return false;
             decryptedSuccessfully = true;
           } catch {
+            if (generation !== restoreGeneration.current) return false;
             failedScenarioIds.push(s.id);
           }
         }
 
+        if (generation !== restoreGeneration.current) return false;
         if (!decryptedSuccessfully) {
           // 암호화된 시나리오가 있는데 단 하나도 복호화되지 않았다면 키 자체가 틀린 것이다.
           setRestoreError('보안키가 올바르지 않습니다.');
@@ -1410,6 +1413,7 @@ export function useScenarios() {
           alert(`일부 시나리오(${failedScenarioIds.length}개)는 데이터가 손상되어 복구할 수 없습니다. 해당 시나리오는 기본값으로 표시됩니다. 필요하면 삭제 후 다시 만들어주세요.`);
         }
       } catch (err) {
+        if (generation !== restoreGeneration.current) return false;
         console.error('Verification of restore key failed:', err);
         setRestoreError('시나리오를 불러오지 못해 보안키를 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.');
         return false;
