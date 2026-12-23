@@ -408,6 +408,47 @@ export default function Home() {
     return <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100vh', color: 'var(--foreground-muted)' }}>시뮬레이션 엔진을 준비하고 있습니다...</div>;
   }
 
+  // 읽기 전용(보안키 재설정 대기 등)인데 표시할 시나리오가 없다 — 유효하지 않은 원본을
+  // 차단한 뒤이거나 복구 대기 상태다. activeParams의 initialParams 폴백을 입력 패널과
+  // 분석에 흘려보내지 않고, 키 복구 안내만 보여준다.
+  if (readOnly && scenarios.length === 0) {
+    return (
+      <div style={{
+        display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center',
+        height: '100vh', color: 'var(--foreground, #f8fafc)', backgroundColor: 'var(--background, #0b0f19)',
+        gap: '1.5rem', padding: '2rem', textAlign: 'center',
+      }}>
+        <div role="alert" style={{ color: 'var(--danger, #ef4444)', fontSize: '1.2rem', fontWeight: 600 }}>
+          저장된 계획을 표시할 수 없습니다.
+        </div>
+        <p style={{ color: 'var(--foreground-muted, #94a3b8)', maxWidth: '400px', margin: 0, fontSize: '0.9rem', lineHeight: 1.5 }}>
+          보안키 초기화가 보류 중이거나 계정 상태를 확인할 수 없어 읽기 전용입니다. 확인되지 않은 값으로 계획을 표시하지 않으므로, 기존 보안키로 복구해 주세요.
+        </p>
+        {!isDevMode() && (
+          <E2eeKeyManager
+            keyNotice={keyNotice}
+            onAcknowledgeKey={handleAcknowledgeKey}
+            onRetrySendKey={handleRetrySendKey}
+            needsKeyRestore={needsKeyRestore}
+            handleRestoreKey={handleRestoreKey}
+            restoreError={restoreError}
+            onResetScenarios={handleResetAndReissueKey}
+            restoreUnverifiable={restoreUnverifiable}
+          />
+        )}
+        <button
+          onClick={handleRetryLoad}
+          style={{
+            padding: '0.6rem 1.5rem', backgroundColor: 'var(--primary, #3b82f6)', color: '#fff',
+            border: 'none', borderRadius: '12px', fontSize: '0.9rem', fontWeight: 600, cursor: 'pointer',
+          }}
+        >
+          다시 시도
+        </button>
+      </div>
+    );
+  }
+
   const renderPage = (analysis: AnalysisRuntimeValue | null) => {
     const analysisIsCurrent = !!analysis && sameAnalysisInputs(analysis.sourceParams, activeParams);
     const analysisInProgress = analysisIsRunning(analysis);

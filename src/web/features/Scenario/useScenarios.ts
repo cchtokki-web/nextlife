@@ -49,6 +49,82 @@ const isReadablePlaintext = (data: unknown): boolean =>
   && 'userProfile' in data && data.userProfile !== null
   && typeof data.userProfile === 'object' && !Array.isArray(data.userProfile);
 
+// 보안키 재설정 대기(pending) 계정의 읽기 전용 원본만 검증하는 엄격 판정.
+//
+// migrateParams/normalizeSimulationParams는 정상 계정의 기존 동작으로 누락·깨진 값을
+// 기본값/0으로 보정한다. pending 원본에 같은 보정을 적용하면 저장되지 않은 나이·생활비·
+// 환율 등이 실제 데이터처럼 표시될 수 있으므로, pending 로드 경로에서는 보정 전에
+// 원본 자체가 필수 정보를 모두 갖고 유효한지 확인한다. 알 수 없는 값은 0이나 기본값으로
+// 만들지 않고, 호출부가 읽기 전용 오류 안내로 차단한다.
+//
+// 명시된 0과 빈 배열은 누락과 다르다: 키의 존재('in')와 Array.isArray를 기준으로
+// 판정하며, 유한 숫자 0은 통과시킨다. 이 검증은 pending 경로에만 적용한다.
+const isRecordValue = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+const hasKey = (v: Record<string, unknown>, key: string) => Object.prototype.hasOwnProperty.call(v, key);
+const isFiniteNumber = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const isNonNegativeNumber = (v: unknown): v is number => isFiniteNumber(v) && v >= 0;
+const isHumanAgeValue = (v: unknown): v is number => isFiniteNumber(v) && v >= 1 && v <= 120;
+const isOneOfValue = <T extends string>(v: unknown, allowed: readonly T[]): v is T =>
+  typeof v === 'string' && (allowed as readonly string[]).includes(v);
+
+const isValidPendingLegacyRaw = (raw: unknown): boolean => {
+  if (!isRecordValue(raw)) return false;
+  if (!isRecordValue(raw.userProfile)) return false;
+  const profile = raw.userProfile;
+  for (const key of ['currentAge', 'retirementAge', 'expectancy', 'targetMonthlySpending']) {
+    if (!hasKey(profile, key)) return false;
+  }
+  if (!isHumanAgeValue(profile.currentAge) || !isHumanAgeValue(profile.retirementAge)
+    || !isHumanAgeValue(profile.expectancy)) return false;
+  if (!(profile.currentAge <= profile.retirementAge && profile.retirementAge <= profile.expectancy)) return false;
+  if (!isNonNegativeNumber(profile.targetMonthlySpending)) return false;
+  if (hasKey(profile, 'targetBequest') && !isNonNegativeNumber(profile.targetBequest)) return false;
+
+  if (hasKey(raw, 'birthYear') && !(isFiniteNumber(raw.birthYear) && Number.isInteger(raw.birthYear)
+    && raw.birthYear >= 1800 && raw.birthYear <= 9999)) return false;
+
+  // 자산·연금은 필수 배열이다. 누락과 명시된 빈 배열을 구분한다.
+  for (const key of ['assets', 'privatePensions', 'otherIncomes'] as const) {
+    if (!hasKey(raw, key) || !Array.isArray(raw[key])) return false;
+  }
+  for (const asset of raw.assets as unknown[]) {
+    if (!isRecordValue(asset) || !isOneOfValue(asset.type, ['stock', 'etf'])
+      || !isOneOfValue(asset.currency, ['KRW', 'USD'])
+      || typeof asset.ticker !== 'string' || typeof asset.name !== 'string'
+      || typeof asset.reinvestDividend !== 'boolean'
+      || !isNonNegativeNumber(asset.quantity) || !isNonNegativeNumber(asset.averagePrice)
+      || !isFiniteNumber(asset.totalReturn) || !isFiniteNumber(asset.dividendYield)
+      || !isNonNegativeNumber(asset.monthlyContribution)) return false;
+  }
+  for (const pension of raw.privatePensions as unknown[]) {
+    if (!isRecordValue(pension) || !isOneOfValue(pension.type, ['irp', 'savings', 'retirement'])
+      || !isOneOfValue(pension.currency, ['KRW', 'USD'])
+      || !isNonNegativeNumber(pension.balance) || !isNonNegativeNumber(pension.monthlyContribution)
+      || !isFiniteNumber(pension.totalReturn)) return false;
+  }
+  for (const income of raw.otherIncomes as unknown[]) {
+    if (!isRecordValue(income) || typeof income.label !== 'string'
+      || !isNonNegativeNumber(income.monthlyAmount)
+      || !isOneOfValue(income.currency, ['KRW', 'USD'])) return false;
+  }
+  if (!isRecordValue(raw.nationalPension)
+    || !hasKey(raw.nationalPension, 'expectedMonthlyAmount')
+    || !isNonNegativeNumber(raw.nationalPension.expectedMonthlyAmount)) return false;
+
+  if (!isFiniteNumber(raw.inflationRate)
+    || !isOneOfValue(raw.inflationMode, ['nominal', 'real'])
+    || !(isFiniteNumber(raw.baseExchangeRate) && raw.baseExchangeRate > 0)
+    || !isOneOfValue(raw.exchangeScenario, ['base', 'usd_up', 'usd_down'])
+    || !isOneOfValue(raw.displayCurrency, ['KRW', 'USD'])) return false;
+
+  if (hasKey(raw, 'retirementGoals') && (!Array.isArray(raw.retirementGoals)
+    || (raw.retirementGoals as unknown[]).some(g => !isRecordValue(g) || typeof g.type !== 'string'))) return false;
+  if (hasKey(raw, 'isaAccounts') && (!Array.isArray(raw.isaAccounts)
+    || (raw.isaAccounts as unknown[]).some(a => !isRecordValue(a) || !isNonNegativeNumber(a.balance)))) return false;
+  return true;
+};
+
 const convertToRepresentativeAssets = (params: SimulationParams): SimulationParams => {
   if (!params.assets) return params;
   let changed = false;
@@ -755,6 +831,13 @@ export function useScenarios() {
             }
           }
           const activeKey = localKey || localStorage.getItem(keyName);
+          if (securityKeyResetPending === true && list.length === 0 && isReadablePlaintext(pendingLegacyData) && !isValidPendingLegacyRaw(pendingLegacyData)) {
+            // 필수 정보가 부족하거나 유효하지 않은 원본을 정규화해 실제처럼 표시하지 않는다.
+            setScenarios([]);
+            setLoadErrorState({ key: loadRequestKey, message: '보안키 초기화가 보류되어 이전 데이터의 필수 정보를 확인할 수 없습니다. 원본 데이터를 확인해 주세요.' });
+            setLoadedRequestKey(loadRequestKey);
+            return;
+          }
           if (securityKeyResetPending === true && list.length === 0 && isReadablePlaintext(pendingLegacyData)) {
             // A view-only client identifier; it is never persisted or sent to the server.
             const id = 'local-pending-legacy';
@@ -793,7 +876,8 @@ export function useScenarios() {
               // Only recognizable plaintext can be shown; never turn an empty or unknown
               // payload into an apparently real default scenario.
               const plaintext = list.filter(s => isReadablePlaintext(s.data));
-              if (plaintext.length > 0 && plaintext.length === list.length) {
+              if (plaintext.length > 0 && plaintext.length === list.length
+                && plaintext.every(s => isValidPendingLegacyRaw(s.data))) {
                 const readable = plaintext.map(s => {
                   const migrated = migrateParams(s.data, etfTickers);
                   lastSavedParamsRef.current[s.id] = JSON.stringify(migrated);
@@ -914,6 +998,12 @@ export function useScenarios() {
                 try {
                   const decryptedData = await decryptData<SimulationParams>(s.data, activeKey, userId);
                   if (cancelled || !sessionIsCurrent()) return;
+                  if (securityKeyResetPending === true && !isValidPendingLegacyRaw(decryptedData)) {
+                    setScenarios([]);
+                    setLoadErrorState({ key: loadRequestKey, message: '보안키 초기화가 보류되어 이전 데이터의 필수 정보를 확인할 수 없습니다. 원본 데이터를 확인해 주세요.' });
+                    setLoadedRequestKey(loadRequestKey);
+                    return;
+                  }
                   const migrated = convertToRepresentativeAssets(migrateParams(decryptedData, etfTickers));
                   decryptedList.push({ ...s, name, data: migrated, analyzedAt: s.analyzedAt ?? null, analyzedParamsHash: s.analyzedParamsHash ?? null });
                   lastSavedParamsRef.current[s.id] = JSON.stringify(migrated);
@@ -933,6 +1023,13 @@ export function useScenarios() {
                 // 평문. 새로 생기지는 않는다 — 저장 경로 셋 모두, 그리고 서버가 잠긴 계정에 대한
                 // 평문 쓰기를 거부한다.
                 // 캐스팅하지 않는다 — migrateParams가 unknown을 받아 정제까지 맡는다.
+                // 단, pending 상태에서는 정제 전에 원본을 엄격 검증한다(복호화 경로와 동일).
+                if (securityKeyResetPending === true && !isValidPendingLegacyRaw(s.data)) {
+                  setScenarios([]);
+                  setLoadErrorState({ key: loadRequestKey, message: '보안키 초기화가 보류되어 이전 데이터의 필수 정보를 확인할 수 없습니다. 원본 데이터를 확인해 주세요.' });
+                  setLoadedRequestKey(loadRequestKey);
+                  return;
+                }
                 const migrated = convertToRepresentativeAssets(migrateParams(s.data, etfTickers));
                 decryptedList.push({ ...s, name, data: migrated, analyzedAt: s.analyzedAt ?? null, analyzedParamsHash: s.analyzedParamsHash ?? null });
                 lastSavedParamsRef.current[s.id] = JSON.stringify(migrated);
@@ -1340,12 +1437,7 @@ export function useScenarios() {
           try {
             const decrypted = await decryptData(pendingLegacyData, cleanKey, userId);
             if (generation !== restoreGeneration.current) return false;
-            if (!isReadablePlaintext(decrypted)) throw new Error('Invalid data');
-            const profile = (decrypted as { userProfile: Record<string, unknown> }).userProfile;
-            if (!(typeof profile.currentAge === 'number' && Number.isFinite(profile.currentAge)) &&
-                !(typeof profile.birthYear === 'number' && Number.isFinite(profile.birthYear))) {
-              throw new Error('Invalid data');
-            }
+            if (!isReadablePlaintext(decrypted) || !isValidPendingLegacyRaw(decrypted)) throw new Error('Invalid data');
             const migrated = migrateParams(decrypted, etfTickers);
             const id = 'local-pending-legacy';
             setScenarios([{ id, name: '이전 데이터 (읽기 전용)', isDefault: false, data: migrated,
