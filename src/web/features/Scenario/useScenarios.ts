@@ -25,6 +25,8 @@ interface ScenarioListResponse {
   // 있어도 키 요구가 사라지지 않는다.
   e2eeEnabled?: boolean;
   securityKeyResetPending?: boolean;
+  // Read-only legacy payload, not a persisted Scenario row.
+  pendingLegacyData?: unknown;
   // 이 계정이 마지막으로 선택한 시나리오. 계정에 붙어 있으므로 다른 기기에서 로그인해도 온다.
   lastActiveScenarioId?: string | null;
   // 이 계정이 함께 비교하던 시나리오들. 같은 이유로 계정에 붙어 있다.
@@ -40,6 +42,12 @@ class ScenarioRequestError extends Error {
     this.name = 'ScenarioRequestError';
   }
 }
+
+const isReadablePlaintext = (data: unknown): boolean =>
+  data !== null && typeof data === 'object' && !Array.isArray(data)
+  && !('isEncrypted' in data) && !('ciphertext' in data)
+  && 'userProfile' in data && data.userProfile !== null
+  && typeof data.userProfile === 'object' && !Array.isArray(data.userProfile);
 
 const convertToRepresentativeAssets = (params: SimulationParams): SimulationParams => {
   if (!params.assets) return params;
@@ -338,6 +346,12 @@ export type KeyNotice = KeyIssuance | { status: 'unbacked'; key: string };
 
 export function useScenarios() {
   const { data: session, status } = useSession();
+  // Invalidates in-flight restoration across account transitions, including A→B→A.
+  const restoreGeneration = useRef(0);
+  useEffect(() => {
+    restoreGeneration.current += 1;
+    return () => { restoreGeneration.current += 1; };
+  }, [status, session?.user?.id]);
   const [scenarios, setScenarios] = useState<ScenarioModel[]>([]);
   const [activeScenarioId, setActiveScenarioIdState] = useState<string | null>(null);
   const [compareScenarioIds, setCompareScenarioIds] = useState<string[]>([]);
@@ -409,9 +423,9 @@ export function useScenarios() {
   const setActiveScenarioId = useCallback((id: string) => {
     setActiveScenarioIdState(id);
     const userId = session?.user?.id;
-    if (status === 'authenticated' && userId) {
+    if (status === 'authenticated' && userId && !readOnly) {
       localStorage.setItem(activeScenarioKeyName(userId), id);
-      if (!readOnly) persistActiveScenarioId(id);
+      persistActiveScenarioId(id);
     }
   }, [session?.user?.id, status, readOnly]);
 
@@ -431,7 +445,7 @@ export function useScenarios() {
 
     setActiveScenarioIdState(restoredId);
     // 삭제된 시나리오를 가리키는 낡은 값도 즉시 정상화한다.
-    if (storedId !== restoredId) {
+    if (writable && storedId !== restoredId) {
       localStorage.setItem(activeScenarioKeyName(userId), restoredId);
     }
     // 서버가 다른 값을 들고 있거나(삭제된 시나리오를 가리킴) 아직 아무 값도 없으면 지금 올린다.
@@ -659,9 +673,19 @@ export function useScenarios() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status, isLoaded]);
 
+  // Session epochs survive load-effect restarts (including completion) but invalidate
+  // async work across account changes, including A → B → A and unmount.
+  const sessionEpoch = useRef(0);
+  useEffect(() => {
+    sessionEpoch.current += 1;
+    return () => { sessionEpoch.current += 1; };
+  }, [status, session?.user?.id]);
+
   // Fetch scenarios when logged in
   useEffect(() => {
     const userId = session?.user?.id;
+    const epoch = sessionEpoch.current;
+    const sessionIsCurrent = () => sessionEpoch.current === epoch;
     let cancelled = false;
     // isLoaded를 가드와 의존성에 함께 둔다(바로 위 비로그인 이펙트와 같은 형태).
     //
@@ -706,7 +730,7 @@ export function useScenarios() {
       };
 
       fetchWithRetry('/api/scenarios')
-        .then(({ data, e2eeEnabled, securityKeyResetPending, lastActiveScenarioId, compareScenarioIds: serverCompareIds }) => {
+        .then(({ data, e2eeEnabled, securityKeyResetPending, pendingLegacyData, lastActiveScenarioId, compareScenarioIds: serverCompareIds }) => {
           if (cancelled) return;
           setResetStatus({ key: loadRequestKey, safe: securityKeyResetPending === false });
           if (!userId) {
@@ -714,6 +738,9 @@ export function useScenarios() {
             return;
           }
           const list = data ?? [];
+          const multipleDefaults = list.filter(s => s.isDefault).length > 1;
+          const displayName = (s: typeof list[number]) =>
+            s.isDefault && !multipleDefaults ? '기본 시나리오' : s.name;
           const keyName = e2eeKeyName(userId);
           // 개발 키도 서버의 현재 상태가 명시적으로 안전하다고 확인된 뒤에만 기록한다.
           // pending 또는 구버전 응답에서는 기존 키와 백업 표시를 그대로 둔다.
@@ -728,6 +755,27 @@ export function useScenarios() {
             }
           }
           const activeKey = localKey || localStorage.getItem(keyName);
+          if (securityKeyResetPending === true && list.length === 0 && isReadablePlaintext(pendingLegacyData)) {
+            // A view-only client identifier; it is never persisted or sent to the server.
+            const id = 'local-pending-legacy';
+            const migrated = migrateParams(pendingLegacyData, etfTickers);
+            lastSavedParamsRef.current[id] = JSON.stringify(migrated);
+            setScenarios([{ id, name: '이전 데이터 (읽기 전용)', isDefault: false, data: migrated,
+              analyzedAt: null, analyzedParamsHash: null, createdAt: '', updatedAt: '' }]);
+            setActiveScenarioIdState(id);
+            setNeedsKeyRestore(false);
+            setLoadedRequestKey(loadRequestKey);
+            return;
+          }
+
+          if (securityKeyResetPending === true && list.length === 0 && isEncryptedPayload(pendingLegacyData)) {
+            // Require explicit key entry, even when this browser has a stored key.
+            setScenarios([]);
+            setNeedsKeyRestore(true);
+            setRestoreUnverifiable(false);
+            setLoadedRequestKey(loadRequestKey);
+            return;
+          }
 
           // 키를 요구할지는 서버 기록(e2eeEnabled)으로 판단한다. 예전에는 "받아 온 payload가
           // 암호문이냐"만 봤는데, 그러면 평문 행이 하나 생기는 순간 그 계정은 어느 브라우저에서든
@@ -742,7 +790,23 @@ export function useScenarios() {
 
           if (!activeKey) {
             if (securityKeyResetPending === true && !hasCiphertext) {
-              setLoadErrorState({ key: loadRequestKey, message: '보안키 초기화가 보류되어 새 키를 발급할 수 없습니다. 기존 보안키로 로그인해 주세요.' });
+              // Only recognizable plaintext can be shown; never turn an empty or unknown
+              // payload into an apparently real default scenario.
+              const plaintext = list.filter(s => isReadablePlaintext(s.data));
+              if (plaintext.length > 0 && plaintext.length === list.length) {
+                const readable = plaintext.map(s => {
+                  const migrated = migrateParams(s.data, etfTickers);
+                  lastSavedParamsRef.current[s.id] = JSON.stringify(migrated);
+                  return { ...s, data: migrated, analyzedAt: s.analyzedAt ?? null, analyzedParamsHash: s.analyzedParamsHash ?? null };
+                });
+                setScenarios(readable);
+                restoreActiveScenarioId(readable, userId, lastActiveScenarioId, false);
+                restoreCompareScenarioIds(readable, serverCompareIds, false);
+                setNeedsKeyRestore(false);
+                setLoadedRequestKey(loadRequestKey);
+                return;
+              }
+              setLoadErrorState({ key: loadRequestKey, message: '보안키 초기화가 보류되어 새 키를 발급할 수 없습니다. 읽을 수 있는 평문 시나리오를 찾지 못했습니다.' });
               setLoadedRequestKey(loadRequestKey);
               return;
             }
@@ -758,7 +822,7 @@ export function useScenarios() {
                 lastSavedParamsRef.current[s.id] = JSON.stringify(initialParams);
                 return {
                   ...s,
-                  name: s.isDefault ? '기본 시나리오' : s.name,
+                  name: displayName(s),
                   data: initialParams,
                   analyzedAt: s.analyzedAt ?? null,
                   analyzedParamsHash: s.analyzedParamsHash ?? null,
@@ -844,21 +908,24 @@ export function useScenarios() {
             // 서버에 평문으로 남아 있던 시나리오. 아래에서 즉시 암호화해 되돌린다.
             const plaintextIds: string[] = [];
             for (const s of list) {
-              const displayName = s.isDefault ? '기본 시나리오' : s.name;
+              if (cancelled || !sessionIsCurrent()) return;
+              const name = displayName(s);
               if (isEncryptedPayload(s.data)) {
                 try {
                   const decryptedData = await decryptData<SimulationParams>(s.data, activeKey, userId);
+                  if (cancelled || !sessionIsCurrent()) return;
                   const migrated = convertToRepresentativeAssets(migrateParams(decryptedData, etfTickers));
-                  decryptedList.push({ ...s, name: displayName, data: migrated, analyzedAt: s.analyzedAt ?? null, analyzedParamsHash: s.analyzedParamsHash ?? null });
+                  decryptedList.push({ ...s, name, data: migrated, analyzedAt: s.analyzedAt ?? null, analyzedParamsHash: s.analyzedParamsHash ?? null });
                   lastSavedParamsRef.current[s.id] = JSON.stringify(migrated);
                 } catch (err) {
+                  if (cancelled || !sessionIsCurrent()) return;
                   console.error('Decryption failed for scenario', s.id, err);
                   // 이미 handleRestoreKey에서 "키는 맞지만 이 시나리오만 손상됨"으로 확인된
                   // 경우에는 키를 다시 요구하지 않는다 (무한 복구 루프 방지).
                   if (!corruptedScenarioIdsRef.current.has(s.id)) {
                     hasDecryptionFailure = true;
                   }
-                  decryptedList.push({ ...s, name: displayName, data: initialParams, analyzedAt: s.analyzedAt ?? null, analyzedParamsHash: s.analyzedParamsHash ?? null });
+                  decryptedList.push({ ...s, name, data: initialParams, analyzedAt: s.analyzedAt ?? null, analyzedParamsHash: s.analyzedParamsHash ?? null });
                   lastSavedParamsRef.current[s.id] = JSON.stringify(initialParams);
                 }
               } else {
@@ -867,7 +934,7 @@ export function useScenarios() {
                 // 평문 쓰기를 거부한다.
                 // 캐스팅하지 않는다 — migrateParams가 unknown을 받아 정제까지 맡는다.
                 const migrated = convertToRepresentativeAssets(migrateParams(s.data, etfTickers));
-                decryptedList.push({ ...s, name: displayName, data: migrated, analyzedAt: s.analyzedAt ?? null, analyzedParamsHash: s.analyzedParamsHash ?? null });
+                decryptedList.push({ ...s, name, data: migrated, analyzedAt: s.analyzedAt ?? null, analyzedParamsHash: s.analyzedParamsHash ?? null });
                 lastSavedParamsRef.current[s.id] = JSON.stringify(migrated);
                 plaintextIds.push(s.id);
               }
@@ -893,10 +960,12 @@ export function useScenarios() {
 
             // 화면을 그린 뒤에 돌린다. 실패해도 데이터는 읽히는 상태이므로 사용자를 막지 않는다.
             for (const id of plaintextIds) {
+              if (!sessionIsCurrent()) return;
               const target = decryptedList.find(s => s.id === id);
               if (!target) continue;
               try {
                 const encrypted = await encryptData(target.data, activeKey, userId);
+                if (!sessionIsCurrent()) return;
                 const res = await fetch(`/api/scenarios/${id}`, {
                   method: 'PUT',
                   headers: { 'Content-Type': 'application/json' },
@@ -904,6 +973,7 @@ export function useScenarios() {
                 });
                 if (!res.ok) throw new Error(`HTTP ${res.status}`);
               } catch (err) {
+                if (!sessionIsCurrent()) return;
                 console.error('Failed to re-encrypt plaintext scenario', id, err);
                 // 위 루프가 이 행을 "저장됨"으로 적어 두었다. 그대로 두면 자동저장이 동일성
                 // 비교에서 영원히 건너뛰어, 이 행은 사용자가 값을 고칠 때까지 평문으로 남는다
@@ -916,6 +986,7 @@ export function useScenarios() {
           };
           // 이 안의 예외는 전부 개별 try가 받지만, 그 바깥에서 터지면 unhandled rejection이 된다.
           decryptAll().catch(err => {
+            if (cancelled || !sessionIsCurrent()) return;
             console.error('Failed to load scenarios:', err);
             setLoadErrorState({ key: loadRequestKey, message: '시나리오를 불러오지 못했습니다. 다시 시도해 주세요.' });
             setLoadedRequestKey(loadRequestKey);
@@ -1257,13 +1328,43 @@ export function useScenarios() {
       const userId = session?.user?.id;
       if (!userId) return false;
       setRestoreError(null);
+      const generation = restoreGeneration.current;
 
       // Verify key correctness by attempting to decrypt the encrypted scenarios on the server
       try {
         const res = await fetch('/api/scenarios');
         if (!res.ok) throw new Error('Failed to fetch scenarios');
-        const { data } = await res.json();
+        const { data, securityKeyResetPending, pendingLegacyData }: ScenarioListResponse = await res.json();
+        if (generation !== restoreGeneration.current) return false;
+        if (securityKeyResetPending === true && Array.isArray(data) && data.length === 0 && isEncryptedPayload(pendingLegacyData)) {
+          try {
+            const decrypted = await decryptData(pendingLegacyData, cleanKey, userId);
+            if (generation !== restoreGeneration.current) return false;
+            if (!isReadablePlaintext(decrypted)) throw new Error('Invalid data');
+            const profile = (decrypted as { userProfile: Record<string, unknown> }).userProfile;
+            if (!(typeof profile.currentAge === 'number' && Number.isFinite(profile.currentAge)) &&
+                !(typeof profile.birthYear === 'number' && Number.isFinite(profile.birthYear))) {
+              throw new Error('Invalid data');
+            }
+            const migrated = migrateParams(decrypted, etfTickers);
+            const id = 'local-pending-legacy';
+            setScenarios([{ id, name: '이전 데이터 (읽기 전용)', isDefault: false, data: migrated,
+              analyzedAt: null, analyzedParamsHash: null, createdAt: '', updatedAt: '' }]);
+            setActiveScenarioIdState(id);
+            setRestoreError(null);
+            setNeedsKeyRestore(false);
+            setRestoreUnverifiable(false);
+            return true;
+          } catch {
+            if (generation === restoreGeneration.current) setRestoreError('데이터를 열 수 없습니다. 보안키와 데이터를 확인해 주세요.');
+            return false;
+          }
+        }
 
+        if (readOnly && scenarios.length === 0) {
+          setRestoreError('데이터를 열 수 없습니다. 보안키와 데이터를 확인해 주세요.');
+          return false;
+        }
         const encryptedItems: Array<{ id: string; data: unknown }> = (Array.isArray(data) ? data : [])
           .filter((s: { data: unknown }) => isEncryptedPayload(s.data));
 

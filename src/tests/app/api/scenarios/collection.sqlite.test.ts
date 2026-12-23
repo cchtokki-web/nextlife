@@ -42,13 +42,64 @@ test('pending GET keeps duplicate defaults and reports them without mutation', a
   expect((await response.json()).data).toHaveLength(2);
   expect(await other.scenario.count()).toBe(2);
 });
-test('pending GET does not migrate legacy data', async () => {
+test('pending legacy-only GET exposes legacy data separately without mutations', async () => {
   await other.user.update({ where: { id: 'owner' }, data: { securityKeyResetPending: true } });
+  const before = await other.user.findUniqueOrThrow({ where: { id: 'owner' } });
   const response = await GET(new Request('http://localhost/'));
   expect(response.status).toBe(200);
-  expect((await response.json()).data).toEqual([]);
+  const body = await response.json();
+  expect(body.data).toEqual([]);
+  expect(body.pendingLegacyData).toEqual({ old: true });
+  expect(await other.scenario.count()).toBe(0);
+  expect(await other.user.findUniqueOrThrow({ where: { id: 'owner' } })).toEqual(before);
+});
+
+test('GET retains all duplicate defaults and orders ties deterministically', async () => {
+  const createdAt = new Date('2020-01-01T00:00:00Z');
+  await other.scenario.createMany({ data: [
+    { id: 'b', userId: 'owner', name: 'second', isDefault: true, data: '{"value":2}', createdAt },
+    { id: 'a', userId: 'owner', name: 'first', isDefault: true, data: '{"value":1}', createdAt },
+  ] });
+  const before = await other.scenario.findMany({ orderBy: { id: 'asc' } });
+  const body = await (await GET(new Request('http://localhost/'))).json();
+  expect(body.data.map((s: { id: string; data: unknown; isDefault: boolean }) => [s.id, s.data, s.isDefault])).toEqual([
+    ['a', { value: 1 }, true], ['b', { value: 2 }, true],
+  ]);
+  expect(await other.scenario.findMany({ orderBy: { id: 'asc' } })).toEqual(before);
+});
+
+test('normal legacy GET migrates one default and does not expose pending legacy data', async () => {
+  const body = await (await GET(new Request('http://localhost/'))).json();
+  expect(body.data).toHaveLength(1);
+  expect(body.data[0]).toMatchObject({ isDefault: true, data: { old: true } });
+  expect(body.pendingLegacyData).toBeNull();
+  expect(await other.scenario.count()).toBe(1);
+});
+test('pending encrypted legacy is account-scoped and never backfills the lock', async () => {
+  const encrypted = { isEncrypted: true, ciphertext: 'abc', iv: 'def' };
+  await other.user.update({ where: { id: 'owner' }, data: { securityKeyResetPending: true, simulationData: JSON.stringify(encrypted) } });
+  await other.user.create({ data: { id: 'other', simulationData: '{"secret":"other"}', securityKeyResetPending: true } });
+  const before = await other.user.findMany({ orderBy: { id: 'asc' } });
+  const body = await (await GET(new Request('http://localhost/'))).json();
+  expect(body.pendingLegacyData).toEqual(encrypted);
+  expect(body.e2eeEnabled).toBe(true);
+  expect(await other.user.findMany({ orderBy: { id: 'asc' } })).toEqual(before);
   expect(await other.scenario.count()).toBe(0);
 });
+
+test('default POST consistently updates the first default without deleting the other', async () => {
+  const createdAt = new Date('2020-01-01T00:00:00Z');
+  await other.scenario.createMany({ data: [
+    { id: 'b', userId: 'owner', name: 'b', isDefault: true, data: '{"value":2}', createdAt },
+    { id: 'a', userId: 'owner', name: 'a', isDefault: true, data: '{"value":1}', createdAt },
+  ] });
+  const response = await POST(new Request('http://localhost/', { method: 'POST', body: JSON.stringify({ name: 'default', isDefault: true, data: { value: 3 } }) }));
+  expect(response.status).toBe(200);
+  expect((await response.json()).data.id).toBe('a');
+  const rows = await other.scenario.findMany({ orderBy: { id: 'asc' } });
+  expect(rows.map(row => JSON.parse(row.data))).toEqual([{ value: 3 }, { value: 2 }]);
+});
+
 test('pending GET reports encrypted data without setting the account flag', async () => {
   await other.user.update({ where: { id: 'owner' }, data: { securityKeyResetPending: true } });
   await other.scenario.create({ data: { id: 'cipher', userId: 'owner', name: 'cipher', data: JSON.stringify({ isEncrypted: true, ciphertext: 'abc', iv: 'def' }) } });

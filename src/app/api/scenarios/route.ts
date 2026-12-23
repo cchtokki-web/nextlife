@@ -21,7 +21,7 @@ export async function GET(_req: Request) {
     await tx.$executeRaw`UPDATE "User" SET "securityKeyResetPending" = "securityKeyResetPending" WHERE "id" = ${userId} AND "securityKeyResetPending" = false`;
     let user = await tx.user.findUnique({
       where: { id: userId },
-      include: { scenarios: { orderBy: { createdAt: 'asc' } } },
+      include: { scenarios: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] } },
     });
 
     if (!user) {
@@ -41,24 +41,14 @@ export async function GET(_req: Request) {
           name: session.user.name || null,
           tier: session.user.tier || 'basic'
         },
-        include: { scenarios: { orderBy: { createdAt: 'asc' } } },
+        include: { scenarios: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] } },
       });
     }
 
     let scenarios = user.scenarios;
 
-    // Cleanup duplicate default scenarios (keep the oldest, delete the newer duplicates)
-    const defaultScenarios = scenarios.filter(s => s.isDefault);
-    if (!user.securityKeyResetPending && defaultScenarios.length > 1) {
-      const [, ...duplicates] = defaultScenarios;
-      const duplicateIds = duplicates.map(d => d.id);
-      await tx.scenario.deleteMany({
-        where: {
-          id: { in: duplicateIds }
-        }
-      });
-      scenarios = scenarios.filter(s => !duplicateIds.includes(s.id));
-    }
+    // Multiple default rows may contain distinct user data. Keep every row and
+    // its original flag; the oldest (then lowest id) is the canonical first one.
 
     // Legacy data migration: If no scenarios exist, but there is simulationData, create a default scenario
     if (!user.securityKeyResetPending && scenarios.length === 0 && user.simulationData) {
@@ -90,7 +80,11 @@ export async function GET(_req: Request) {
 
     // 암호문이 하나라도 있으면 이 계정은 잠겨 있는 것이다. 플래그가 아직 없는 기존 계정을
     // 여기서 소급해 세운다 — 첫 쓰기를 기다리면, 그 전에 다른 브라우저가 키 없이 열 수 있다.
-    const hasCiphertext = formattedScenarios.some(s => isEncryptedPayload(s.data));
+    // This separate payload has no writable scenario ID. Only expose it for a
+    // pending legacy-only account; clients must treat it as read-only.
+    const pendingLegacyData = user.securityKeyResetPending && scenarios.length === 0 && user.simulationData
+      ? JSON.parse(user.simulationData) : null;
+    const hasCiphertext = formattedScenarios.some(s => isEncryptedPayload(s.data)) || isEncryptedPayload(pendingLegacyData);
     if (hasCiphertext && !user.e2eeEnabledAt && !user.securityKeyResetPending) {
       await tx.user.updateMany({ where: { id: user.id, e2eeEnabledAt: null }, data: { e2eeEnabledAt: new Date() } });
     }
@@ -103,6 +97,7 @@ export async function GET(_req: Request) {
     return NextResponse.json(
       {
         data: formattedScenarios,
+        pendingLegacyData,
         e2eeEnabled,
         securityKeyResetPending: user.securityKeyResetPending,
         lastActiveScenarioId: user.lastActiveScenarioId ?? null,
@@ -187,6 +182,7 @@ export async function POST(req: Request) {
           userId: user.id,
           isDefault: true,
         },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       });
 
       if (existingDefault) {

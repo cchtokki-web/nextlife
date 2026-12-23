@@ -123,7 +123,145 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe('load isolation and duplicate defaults', () => {
+  test('keeps original names for duplicate defaults without writes', async () => {
+    signedIn();
+    localStorage.setItem(KEY_NAME, 'ABCDEF');
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': {
+      securityKeyResetPending: true,
+      data: ['first', 'second'].map((name, i) => ({ id: `s${i}`, name, isDefault: true, data: initialParams })),
+    } }));
+    const { result } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+    expect(result.current.scenarios.map(s => s.name)).toEqual(['first', 'second']);
+    expect(fetchCalls().filter(([, init]) => init?.method && init.method !== 'GET')).toEqual([]);
+  });
+
+  test('an old decrypt cannot overwrite a later account, even after A to B to A', async () => {
+    signedIn();
+    localStorage.setItem(KEY_NAME, 'ABCDEF');
+    localStorage.setItem('nextlife_e2ee_key_user-2', 'GHIJKL');
+    let resolveOld!: (value: SimulationParams) => void;
+    decryptData.mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve; }))
+      .mockResolvedValue({ ...initialParams, baseExchangeRate: 2222 });
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': {
+      securityKeyResetPending: true,
+      data: [{ id: 's1', name: 'original', isDefault: true, data: encrypted }],
+    } }));
+    const { result, rerender } = renderHook(() => useScenarios());
+    await waitFor(() => expect(resolveOld).toBeDefined());
+    sessionState.data = { user: { id: 'user-2' } };
+    rerender();
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+    signedIn();
+    rerender();
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+    await act(async () => resolveOld({ ...initialParams, baseExchangeRate: 1111 }));
+    expect(result.current.activeParams.baseExchangeRate).toBe(2222);
+    expect(fetchCalls().filter(([, init]) => init?.method && init.method !== 'GET')).toEqual([]);
+  });
+});
+
 describe('pending reset issuance safety', () => {
+  test('encrypted pending legacy can be restored with the existing key without writes', async () => {
+    const { webcrypto } = await import('node:crypto');
+    Object.defineProperty(window.crypto, 'subtle', { configurable: true, value: webcrypto.subtle });
+    const crypto = await vi.importActual<typeof import('@/core/utils/crypto')>('@/core/utils/crypto');
+    const payload = await crypto.encryptData({ ...initialParams, baseExchangeRate: 1234 }, 'ABCDEF', USER_ID);
+    decryptData.mockImplementation(crypto.decryptData);
+    signedIn();
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': {
+      data: [], pendingLegacyData: payload, e2eeEnabled: true, securityKeyResetPending: true,
+    } }));
+    const writes = vi.spyOn(Storage.prototype, 'setItem');
+    const { result } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+    expect(result.current.needsKeyRestore).toBe(true);
+    let restored = true;
+    await act(async () => { restored = await result.current.handleRestoreKey('WRONG1'); });
+    expect(restored).toBe(false);
+    expect(result.current.scenarios).toHaveLength(0);
+    expect(writes).not.toHaveBeenCalled();
+    await act(async () => { restored = await result.current.handleRestoreKey('ABCDEF'); });
+    expect(restored).toBe(true);
+    expect(result.current.readOnly).toBe(true);
+    expect(result.current.activeParams.baseExchangeRate).toBe(1234);
+    act(() => result.current.handleUpdateActiveParams({ ...result.current.activeParams, baseExchangeRate: 9999 }));
+    expect(result.current.activeParams.baseExchangeRate).toBe(1234);
+    expect(writes).not.toHaveBeenCalled();
+    expect(fetchCalls().filter(([, init]) => init?.method && init.method !== 'GET')).toEqual([]);
+  });
+  test('decrypted malformed legacy payload does not unlock or write', async () => {
+    const { webcrypto } = await import('node:crypto');
+    Object.defineProperty(window.crypto, 'subtle', { configurable: true, value: webcrypto.subtle });
+    const crypto = await vi.importActual<typeof import('@/core/utils/crypto')>('@/core/utils/crypto');
+    const payload = await crypto.encryptData({ userProfile: {} }, 'ABCDEF', USER_ID);
+    decryptData.mockImplementation(crypto.decryptData);
+    signedIn();
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': {
+      data: [], pendingLegacyData: payload, securityKeyResetPending: true,
+    } }));
+    const writes = vi.spyOn(Storage.prototype, 'setItem');
+    const { result } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.needsKeyRestore).toBe(true));
+    let restored = true;
+    await act(async () => { restored = await result.current.handleRestoreKey('ABCDEF'); });
+    expect(restored).toBe(false);
+    expect(result.current.needsKeyRestore).toBe(true);
+    expect(result.current.scenarios).toHaveLength(0);
+    expect(result.current.restoreError).toBeTruthy();
+    expect(writes).not.toHaveBeenCalled();
+    expect(fetchCalls().filter(([, init]) => init?.method && init.method !== 'GET')).toEqual([]);
+  });
+  test('pending plaintext is available without a key, without storage or server writes', async () => {
+    signedIn();
+    const params = { ...initialParams, baseExchangeRate: 1234 };
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': {
+      data: [{ id: 's1', name: 'existing', isDefault: true, data: params }],
+      e2eeEnabled: true, securityKeyResetPending: true,
+    } }));
+    const writes = vi.spyOn(Storage.prototype, 'setItem');
+    const { result } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+    expect(result.current.loadError).toBeNull();
+    expect(result.current.needsKeyRestore).toBe(false);
+    expect(result.current.readOnly).toBe(true);
+    expect(result.current.activeParams.baseExchangeRate).toBe(1234);
+    act(() => {
+      result.current.setActiveScenarioId('s1');
+      result.current.handleUpdateActiveParams({ ...params, baseExchangeRate: 9999 });
+    });
+    expect(result.current.activeParams.baseExchangeRate).toBe(1234);
+    expect(writes).not.toHaveBeenCalled();
+    expect(fetchCalls().filter(([, init]) => init?.method && init.method !== 'GET')).toEqual([]);
+    expect(encryptData).not.toHaveBeenCalled();
+  });
+  test('separately returned pending legacy plaintext is readable without creating a server scenario', async () => {
+    signedIn();
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': {
+      data: [], pendingLegacyData: { ...initialParams, baseExchangeRate: 1234 },
+      securityKeyResetPending: true,
+    } }));
+    const writes = vi.spyOn(Storage.prototype, 'setItem');
+    const { result } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+    expect(result.current.loadError).toBeNull();
+    expect(result.current.readOnly).toBe(true);
+    expect(result.current.activeParams.baseExchangeRate).toBe(1234);
+    expect(writes).not.toHaveBeenCalled();
+    expect(fetchCalls().filter(([, init]) => init?.method && init.method !== 'GET')).toEqual([]);
+  });
+  test('pending malformed encryption marker is not treated as plaintext', async () => {
+    signedIn();
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': {
+      data: [{ id: 's1', name: 'x', data: { ...initialParams, isEncrypted: true } }],
+      securityKeyResetPending: true,
+    } }));
+    const { result } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+    expect(result.current.loadError).toBeTruthy();
+    expect(result.current.scenarios).toHaveLength(0);
+  });
   test('stale local key and plaintext scenario cannot be edited or autosaved', async () => {
     signedIn();
     localStorage.setItem(KEY_NAME, 'STALE1');
@@ -470,7 +608,7 @@ describe('useScenarios — 로그인', () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string, _init?: RequestInit) => {
       if (url === '/api/user/active-scenario') throw new Error('offline');
       if (url === '/api/scenarios') {
-        return { ok: true, json: async () => ({ data: twoScenarios, lastActiveScenarioId: 's1' }) } as unknown as Response;
+        return { ok: true, json: async () => ({ data: twoScenarios, lastActiveScenarioId: 's1', securityKeyResetPending: false }) } as unknown as Response;
       }
       return { ok: true, json: async () => ({ success: true }) } as unknown as Response;
     }));
