@@ -23,24 +23,32 @@ const panel = 'space-y-4 rounded-2xl border border-card-border bg-[var(--card-bg
 const won = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 0 });
 const { horizonAge, totalReturn, dividendYield, inflationRate } = QUICK_DIAGNOSIS_ASSUMPTIONS;
 
-function validate(draft: typeof emptyDraft): FieldErrors {
+function validateAges(draft: typeof emptyDraft): FieldErrors {
   const errors: FieldErrors = {};
-  for (const { name, label, unit } of fields) {
+  for (const { name, label } of fields.filter(({ unit }) => unit === '세')) {
     const raw = draft[name].trim();
     const value = Number(raw);
-    if (unit === '세') {
-      if (!raw) errors[name] = `${label}를 입력해 주세요.`;
-      else if (!/^\d+$/.test(raw) || value < 1 || value > horizonAge) {
-        errors[name] = `${label}는 1~${horizonAge}세 사이의 정수로 입력해 주세요.`;
-      }
-    } else if (!raw) {
-      errors[name] = '금액을 입력해 주세요. 금액이 없으면 0을 입력하세요.';
-    } else if (!/^\d+$/.test(raw) || value > MAX_AMOUNT_MANWON) {
-      errors[name] = '0 이상 1조원 이하의 금액을 만원 단위 정수로 입력해 주세요.';
+    if (!raw) errors[name] = `${label}를 입력해 주세요.`;
+    else if (!/^\d+$/.test(raw) || value < 1 || value > horizonAge) {
+      errors[name] = `${label}는 1~${horizonAge}세 사이의 정수로 입력해 주세요.`;
     }
   }
   if (!errors.currentAge && !errors.retirementAge && Number(draft.retirementAge) < Number(draft.currentAge)) {
     errors.retirementAge = '희망 은퇴 나이는 현재 나이와 같거나 커야 합니다.';
+  }
+  return errors;
+}
+
+function validate(draft: typeof emptyDraft): FieldErrors {
+  const errors: FieldErrors = { ...validateAges(draft) };
+  for (const { name } of fields.filter(({ unit }) => unit !== '세')) {
+    const raw = draft[name].trim();
+    const value = Number(raw);
+    if (!raw) {
+      errors[name] = '금액을 입력해 주세요. 금액이 없으면 0을 입력하세요.';
+    } else if (!/^\d+$/.test(raw) || value > MAX_AMOUNT_MANWON) {
+      errors[name] = '0 이상 1조원 이하의 금액을 만원 단위 정수로 입력해 주세요.';
+    }
   }
   return errors;
 }
@@ -50,9 +58,11 @@ export default function QuickDiagnosisPage() {
   const [errors, setErrors] = useState<FieldErrors>({});
   const [result, setResult] = useState<ReturnType<typeof calculateQuickDiagnosis> | null>(null);
   const [calculationFailed, setCalculationFailed] = useState(false);
+  const [hasSubmitted, setHasSubmitted] = useState(false);
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    setHasSubmitted(true);
     const nextErrors = validate(draft);
     setErrors(nextErrors);
     const invalidField = fields.find(({ name }) => nextErrors[name]);
@@ -101,11 +111,22 @@ export default function QuickDiagnosisPage() {
                 aria-describedby={`${name}-unit${errors[name] ? ` ${name}-error` : ''}`}
                 className={`${styles.input} ${styles.inputWithSuffix}`} value={draft[name]}
                 onChange={(event) => {
-                  setDraft({ ...draft, [name]: event.target.value });
-                  setErrors((previous) => ({
-                    ...previous, [name]: undefined,
-                    ...(name === 'currentAge' ? { retirementAge: undefined } : {}),
-                  }));
+                  const nextDraft = { ...draft, [name]: event.target.value };
+                  setDraft(nextDraft);
+                  setErrors((previous) => {
+                    if (name === 'currentAge' || name === 'retirementAge') {
+                      // 최초 제출 전에는 조용한 입력 UX를 유지한다. 제출 이후에는
+                      // 표시된 오류가 없어도 나이 쌍(범위+관계)을 새 값으로 다시
+                      // 검증한다. 고친 뒤 다시 잘못 입력하면 오류가 재표시되고,
+                      // 관계가 해소되면 오류도 함께 사라진다.
+                      if (!hasSubmitted) {
+                        return { ...previous, [name]: undefined };
+                      }
+                      const ageErrors = validateAges(nextDraft);
+                      return { ...previous, currentAge: ageErrors.currentAge, retirementAge: ageErrors.retirementAge };
+                    }
+                    return { ...previous, [name]: undefined };
+                  });
                   setResult(null);
                   setCalculationFailed(false);
                 }} />
