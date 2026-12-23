@@ -2,7 +2,6 @@ import { NextResponse } from 'next/server';
 import { getAppSession } from '@/core/utils/getAppSession';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/infrastructure/db/prisma';
-import { markE2eeEnabled } from '@/infrastructure/db/e2ee';
 import { isEncryptedPayload } from '@/core/utils/crypto';
 import { parseCompareScenarioIds } from '@/core/utils/compareScenarios';
 
@@ -24,6 +23,10 @@ export async function PUT(
 
     if (!user) {
       return NextResponse.json({ error: 'User not found' }, { status: 404 });
+    }
+
+    if (user.securityKeyResetPending) {
+      return NextResponse.json({ error: '보안키 초기화가 보류되어 읽기 전용입니다.' }, { status: 409 });
     }
 
     // Verify ownership
@@ -87,22 +90,56 @@ export async function PUT(
       updateData.analyzedParamsHash = analyzedParamsHash;
     }
 
-    const updatedScenario = await prisma.scenario.update({
-      where: { id },
-      data: updateData,
-    });
-
-    // Also update legacy simulationData if this is the default scenario to keep backwards compatibility
-    if (updatedScenario.isDefault && updateData.data) {
-      await prisma.user.update({
-        where: { id: user.id },
-        data: { simulationData: updateData.data }
+    // Read ownership and reset state together, without touching updatedAt.
+    if (Object.keys(updateData).length === 0) {
+      const scenario = await prisma.scenario.findFirst({
+        where: { id, userId: user.id, user: { securityKeyResetPending: false } },
       });
+      if (scenario) {
+        return NextResponse.json({ data: { ...scenario, data: JSON.parse(scenario.data) } }, { status: 200 });
+      }
+      const currentUser = await prisma.user.findUnique({ where: { id: user.id } });
+      if (!currentUser) return NextResponse.json({ error: 'User not found' }, { status: 404 });
+      if (currentUser.securityKeyResetPending) {
+        return NextResponse.json({ error: '보안키 초기화가 보류되어 읽기 전용입니다.' }, { status: 409 });
+      }
+      return NextResponse.json({ error: 'Scenario not found or access denied' }, { status: 404 });
     }
 
-    // 쓰기가 성공한 뒤에 세운다. 먼저 세우면 쓰기가 실패했을 때 "플래그는 섰는데 암호문은
-    // 없는" 계정이 남고, 그 상태에서는 맞는 키도 검증할 수 없다.
-    if (encrypted) await markE2eeEnabled(user.id);
+    const result = await prisma.$transaction(async (tx) => {
+      // The first statement is a conditional write: SQLite serializes it with a
+      // pending-reset write, and holds the write lock through the mirror update.
+      const changed = await tx.scenario.updateMany({
+        where: { id, userId: user.id, user: { securityKeyResetPending: false } },
+        data: updateData,
+      });
+      if (changed.count === 0) {
+        const currentUser = await tx.user.findUnique({ where: { id: user.id } });
+        if (!currentUser) return { error: 'User not found', status: 404 } as const;
+        if (currentUser.securityKeyResetPending) {
+          return { error: '보안키 초기화가 보류되어 읽기 전용입니다.', status: 409 } as const;
+        }
+        return { error: 'Scenario not found or access denied', status: 404 } as const;
+      }
+      const updatedScenario = await tx.scenario.findUniqueOrThrow({ where: { id } });
+      if (updatedScenario.isDefault && updateData.data) {
+        await tx.user.update({
+          where: { id: user.id },
+          data: { simulationData: updateData.data },
+        });
+      }
+      if (encrypted) {
+        await tx.user.updateMany({
+          where: { id: user.id, e2eeEnabledAt: null },
+          data: { e2eeEnabledAt: new Date() },
+        });
+      }
+      return { updatedScenario } as const;
+    });
+    if ('error' in result) {
+      return NextResponse.json({ error: result.error }, { status: result.status });
+    }
+    const { updatedScenario } = result;
 
     return NextResponse.json(
       { data: { ...updatedScenario, data: JSON.parse(updatedScenario.data) } },
@@ -134,6 +171,10 @@ export async function DELETE(
       return NextResponse.json({ error: 'User not found' }, { status: 404 });
     }
 
+    if (user.securityKeyResetPending) {
+      return NextResponse.json({ error: '보안키 초기화가 보류되어 읽기 전용입니다.' }, { status: 409 });
+    }
+
     const existingScenario = await prisma.scenario.findUnique({
       where: { id },
     });
@@ -146,31 +187,34 @@ export async function DELETE(
       return NextResponse.json({ error: 'Cannot delete the default scenario' }, { status: 400 });
     }
 
-    await prisma.scenario.delete({
-      where: { id },
-    });
-
-    // 마지막 선택과 비교 목록이 방금 지운 시나리오를 가리키고 있었다면 비운다. 클라이언트도
-    // 다른 시나리오로 옮겨 가며 새 값을 올리지만, 그 요청이 실패하거나 사용자가 곧바로 창을
-    // 닫으면 계정에는 존재하지 않는 id가 남는다. 지우는 쪽에서 함께 정리해 두면 그 창이 없다.
-    //
-    // 두 필드를 한 번의 update로 쓴다. 나눠 쓰면 두 번째가 실패했을 때 절반만 정리된 상태가 남는다.
-    const cleanup: Prisma.UserUpdateInput = {};
-    if (user.lastActiveScenarioId === id) cleanup.lastActiveScenarioId = null;
-    const compareIds = parseCompareScenarioIds(user.compareScenarioIds);
-    const remainingCompareIds = compareIds.filter(cid => cid !== id);
-    if (remainingCompareIds.length !== compareIds.length) {
-      cleanup.compareScenarioIds = remainingCompareIds.length > 0
-        ? JSON.stringify(remainingCompareIds)
-        : null;
-    }
-    if (Object.keys(cleanup).length > 0) {
-      await prisma.user.update({
-        where: { id: user.id },
-        data: cleanup,
+    const result = await prisma.$transaction(async (tx) => {
+      // The conditional DELETE is the first transaction statement and acquires
+      // SQLite's write lock before reading the references to be cleaned up.
+      const deleted = await tx.scenario.deleteMany({
+        where: { id, userId: user.id, isDefault: false, user: { securityKeyResetPending: false } },
       });
-    }
-
+      if (!deleted.count) {
+        const current = await tx.user.findUnique({ where: { id: user.id } });
+        if (!current) return { error: 'User not found', status: 404 } as const;
+        if (current.securityKeyResetPending) return { error: '보안키 초기화가 보류되어 읽기 전용입니다.', status: 409 } as const;
+        const scenario = await tx.scenario.findUnique({ where: { id } });
+        if (scenario?.userId === user.id && scenario.isDefault) return { error: 'Cannot delete the default scenario', status: 400 } as const;
+        return { error: 'Scenario not found or access denied', status: 404 } as const;
+      }
+      const current = await tx.user.findUniqueOrThrow({ where: { id: user.id } });
+      const cleanup: Prisma.UserUpdateInput = {};
+      if (current.lastActiveScenarioId === id) cleanup.lastActiveScenarioId = null;
+      const compareIds = parseCompareScenarioIds(current.compareScenarioIds);
+      const remainingCompareIds = compareIds.filter(cid => cid !== id);
+      if (remainingCompareIds.length !== compareIds.length) {
+        cleanup.compareScenarioIds = remainingCompareIds.length ? JSON.stringify(remainingCompareIds) : null;
+      }
+      if (Object.keys(cleanup).length) {
+        await tx.user.update({ where: { id: user.id }, data: cleanup });
+      }
+      return { success: true } as const;
+    });
+    if ('error' in result) return NextResponse.json({ error: result.error }, { status: result.status });
     return NextResponse.json({ success: true }, { status: 200 });
   } catch (error) {
     console.error('Error deleting scenario:', error);

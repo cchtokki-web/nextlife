@@ -14,6 +14,7 @@ vi.mock('@/infrastructure/db/prisma', () => ({
     user: {
       upsert: vi.fn(),
       updateMany: vi.fn(),
+      findUnique: vi.fn(),
     },
   },
 }));
@@ -29,6 +30,7 @@ const EMAIL = 'a@b.com';
 const mockedGetServerSession = vi.mocked(getServerSession);
 const mockedUpsert = vi.mocked(prisma.user.upsert);
 const mockedUpdateMany = vi.mocked(prisma.user.updateMany);
+const mockedFindUnique = vi.mocked(prisma.user.findUnique);
 const mockedIsDevMode = vi.mocked(isDevMode);
 
 function makeRequest() {
@@ -42,9 +44,11 @@ let consoleError: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  Object.assign(prisma, { $executeRaw: vi.fn().mockResolvedValue(1), $transaction: (fn: (tx: typeof prisma) => unknown) => fn(prisma) });
   mockedGetServerSession.mockResolvedValue({ user: { email: EMAIL } } as unknown as Session);
   mockedIsDevMode.mockReturnValue(false);
   mockedUpdateMany.mockResolvedValue({ count: 1 });
+  mockedFindUnique.mockResolvedValue(null);
   consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 
@@ -55,6 +59,13 @@ afterEach(() => {
 // 세션 전략이 jwt라 User 행을 지워도 쿠키는 만료까지 살아 있다. 예전에는 이 라우트의 upsert가
 // 그 토큰만 보고 행을 되살려서, 탈퇴한 계정이 저장 한 번으로 부활했다.
 describe('PUT /api/user/data — 삭제된 사용자 부활 차단', () => {
+  test('pending reset prevents legacy data writes', async () => {
+    mockedFindUnique.mockResolvedValue({ securityKeyResetPending: true } as never);
+    const res = await PUT(makeRequest());
+    expect(res.status).toBe(409);
+    expect(mockedUpdateMany).not.toHaveBeenCalled();
+    expect(mockedUpsert).not.toHaveBeenCalled();
+  });
   test('운영 모드에서 해당 이메일의 행이 없으면 401을 반환하고 행을 만들지 않는다', async () => {
     mockedUpdateMany.mockResolvedValue({ count: 0 });
 

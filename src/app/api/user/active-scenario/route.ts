@@ -4,6 +4,8 @@ import { getAppSession } from '@/core/utils/getAppSession';
 import { prisma } from '@/infrastructure/db/prisma';
 import { MAX_COMPARE_SCENARIO_COUNT } from '@/core/utils/compareScenarios';
 
+class ScenarioNotFound extends Error {}
+
 /**
  * 시뮬레이터의 시나리오 선택 상태를 계정에 기록한다 — 지금 보고 있는 시나리오와, 함께 비교
  * 중인 시나리오 목록.
@@ -86,24 +88,44 @@ export async function PUT(req: Request) {
       data.compareScenarioIds = ids.length > 0 ? JSON.stringify(ids) : null;
     }
 
-    // local- 임시 id만 담긴 요청. 쓸 것이 없으므로 성공으로 답하고 끝낸다.
+    // Local-only selection is a read-only no-op, but it still checks the user.
     if (Object.keys(data).length === 0) {
+      const current = await prisma.user.findUnique({ where: { id: userId }, select: { securityKeyResetPending: true } });
+      if (!current) return NextResponse.json({ error: 'User not found' }, { status: 404 });
+      if (current.securityKeyResetPending) {
+        return NextResponse.json({ error: '보안키 초기화가 보류되어 읽기 전용입니다.' }, { status: 409 });
+      }
       return NextResponse.json({ success: true }, { status: 200 });
     }
 
-    // update가 아니라 updateMany인 이유: 행이 없으면 update는 P2025로 던진다. 세션 전략이
-    // jwt라 탈퇴한 계정의 쿠키가 만료까지 살아 있으므로, 없는 행을 만들지 않고 401로 답한다.
-    const { count } = await prisma.user.updateMany({
-      where: { id: userId },
-      data,
+    const result = await prisma.$transaction(async (tx) => {
+      // First acquire SQLite's write lock while checking the reset state. This
+      // also serializes ownership rechecks with scenario deletion and cleanup.
+      const guard = await tx.user.updateMany({
+        where: { id: userId, securityKeyResetPending: false },
+        data: { securityKeyResetPending: false },
+      });
+      if (!guard.count) {
+        const current = await tx.user.findUnique({ where: { id: userId }, select: { securityKeyResetPending: true } });
+        return current?.securityKeyResetPending ? 409 : 401;
+      }
+      if (typeof data.lastActiveScenarioId === 'string') {
+        const scenario = await tx.scenario.findUnique({ where: { id: data.lastActiveScenarioId }, select: { userId: true } });
+        if (!scenario || scenario.userId !== userId) throw new ScenarioNotFound();
+      }
+      if (typeof data.compareScenarioIds === 'string') {
+        const ids = JSON.parse(data.compareScenarioIds) as string[];
+        const owned = await tx.scenario.findMany({ where: { id: { in: ids }, userId }, select: { id: true } });
+        if (owned.length !== new Set(ids).size) throw new ScenarioNotFound();
+      }
+      await tx.user.updateMany({ where: { id: userId }, data });
+      return 200;
     });
-
-    if (count === 0) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-
+    if (result === 409) return NextResponse.json({ error: '보안키 초기화가 보류되어 읽기 전용입니다.' }, { status: 409 });
+    if (result === 401) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     return NextResponse.json({ success: true }, { status: 200 });
   } catch (error) {
+    if (error instanceof ScenarioNotFound) return NextResponse.json({ error: 'Scenario not found or access denied' }, { status: 404 });
     console.error('Error updating active scenario:', error);
     return NextResponse.json({ error: 'Failed to update active scenario' }, { status: 500 });
   }

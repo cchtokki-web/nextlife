@@ -24,6 +24,7 @@ interface ScenarioListResponse {
   // 이 계정이 보안키로 잠겨 있는지. payload 모양과 독립적인 서버 기록이라, 평문 행이 섞여
   // 있어도 키 요구가 사라지지 않는다.
   e2eeEnabled?: boolean;
+  securityKeyResetPending?: boolean;
   // 이 계정이 마지막으로 선택한 시나리오. 계정에 붙어 있으므로 다른 기기에서 로그인해도 온다.
   lastActiveScenarioId?: string | null;
   // 이 계정이 함께 비교하던 시나리오들. 같은 이유로 계정에 붙어 있다.
@@ -362,6 +363,7 @@ export function useScenarios() {
   // 낡은 오류가 화면에 남아 있는 일이 없다.
   const [loadErrorState, setLoadErrorState] = useState<{ key: string; message: string } | null>(null);
   const [retryCount, setRetryCount] = useState(0);
+  const [resetStatus, setResetStatus] = useState<{ key: string; safe: boolean } | null>(null);
 
   // E2EE States
   const [localKey, setLocalKey] = useState<string | null>(null);
@@ -392,9 +394,10 @@ export function useScenarios() {
 
   // 이번에 불러와야 할 대상을 식별하는 키. 아래 로딩 이펙트의 의존성과 정확히 같은 값으로
   // 만들어야 한다 — 어긋나면 이펙트는 다시 도는데 isLoaded는 true로 남거나 그 반대가 된다.
-  const loadRequestKey = `${status}:${localKey ?? ''}:${retryCount}`;
+  const loadRequestKey = `${status}:${session?.user?.id ?? ''}:${localKey ?? ''}:${retryCount}`;
   const isLoaded = loadedRequestKey === loadRequestKey;
   const loadError = loadErrorState?.key === loadRequestKey ? loadErrorState.message : null;
+  const readOnly = status === 'authenticated' && (resetStatus?.key !== loadRequestKey || !resetStatus.safe);
 
   // 선택은 계산 결과를 바꾸는 사용자 의도이므로 새로고침 뒤에도, 다시 로그인한 뒤에도 유지한다.
   //
@@ -408,14 +411,15 @@ export function useScenarios() {
     const userId = session?.user?.id;
     if (status === 'authenticated' && userId) {
       localStorage.setItem(activeScenarioKeyName(userId), id);
-      persistActiveScenarioId(id);
+      if (!readOnly) persistActiveScenarioId(id);
     }
-  }, [session?.user?.id, status]);
+  }, [session?.user?.id, status, readOnly]);
 
   const restoreActiveScenarioId = useCallback((
     list: Array<{ id: string }>,
     userId: string,
     serverId: string | null | undefined,
+    writable: boolean,
   ) => {
     const inList = (id: string | null | undefined): id is string =>
       Boolean(id) && list.some(scenario => scenario.id === id);
@@ -432,7 +436,7 @@ export function useScenarios() {
     }
     // 서버가 다른 값을 들고 있거나(삭제된 시나리오를 가리킴) 아직 아무 값도 없으면 지금 올린다.
     // 후자가 브라우저에만 있던 기존 사용자의 선택을 계정으로 옮기는 유일한 지점이다.
-    if (serverId !== restoredId) {
+    if (writable && serverId !== restoredId) {
       persistActiveScenarioId(restoredId);
     }
   }, []);
@@ -445,13 +449,14 @@ export function useScenarios() {
   const restoreCompareScenarioIds = useCallback((
     list: Array<{ id: string }>,
     serverIds: string[] | undefined,
+    writable: boolean,
   ) => {
     if (!serverIds || serverIds.length === 0) return;
     const restored = serverIds
       .filter(id => list.some(scenario => scenario.id === id))
       .slice(0, MAX_COMPARE_SCENARIO_COUNT);
     setCompareScenarioIds(restored);
-    if (restored.length !== serverIds.length) {
+    if (writable && restored.length !== serverIds.length) {
       persistCompareScenarioIds(restored);
     }
   }, []);
@@ -490,6 +495,7 @@ export function useScenarios() {
   const handleCreateScenario = async (
     name: string, data: SimulationParams, isDefault = false, overrideKey?: string,
   ): Promise<ScenarioModel | null> => {
+    if (readOnly && !(isDefault && overrideKey)) return null;
     if (!isDefault && scenarios.length >= MAX_SCENARIO_COUNT) {
       alert(`시나리오는 최대 ${MAX_SCENARIO_COUNT}개까지만 생성할 수 있습니다.`);
       return null;
@@ -653,26 +659,10 @@ export function useScenarios() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status, isLoaded]);
 
-  // 개발용 가상 계정은 매번 보안키를 입력하거나 이메일을 확인하지 않도록 고정된 개발 키를 쓴다.
-  // 이미 브라우저에 키가 있으면 기존 개발 데이터 복호화를 위해 그대로 유지한다.
-  useEffect(() => {
-    const userId = session?.user?.id;
-    if (!isDevMode() || status !== 'authenticated' || !userId) return;
-
-    const keyName = e2eeKeyName(userId);
-    const key = localStorage.getItem(keyName) || DEV_E2EE_KEY;
-    localStorage.setItem(keyName, key);
-    localStorage.setItem(e2eeBackedUpKeyName(userId), 'true');
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- Keep the development key in sync with the browser key store.
-    setIsBackupKeyBackedUp(true);
-    if (localKey !== key) {
-      setLocalKey(key);
-    }
-  }, [status, session?.user?.id, localKey]);
-
   // Fetch scenarios when logged in
   useEffect(() => {
     const userId = session?.user?.id;
+    let cancelled = false;
     // isLoaded를 가드와 의존성에 함께 둔다(바로 위 비로그인 이펙트와 같은 형태).
     //
     // 이게 없으면 handleRestoreKey가 요청 키를 무효화해도 이 이펙트를 다시 돌릴 방법이 없다.
@@ -680,8 +670,6 @@ export function useScenarios() {
     // 같으면(시나리오 하나만 손상돼 키 자체는 맞는 경우 — corruptedScenarioIdsRef가 다루는
     // 바로 그 상황) React가 bail-out해 의존성이 그대로다. 그러면 화면이 로딩에 갇힌다.
     if (isLoaded) return;
-    // The development-key effect above must finish before an authenticated scenario request begins.
-    if (isDevMode() && status === 'authenticated' && userId && !localKey) return;
     if (status === 'authenticated') {
       if (userId) {
         const storedKey = localStorage.getItem(e2eeKeyName(userId));
@@ -718,13 +706,27 @@ export function useScenarios() {
       };
 
       fetchWithRetry('/api/scenarios')
-        .then(({ data, e2eeEnabled, lastActiveScenarioId, compareScenarioIds: serverCompareIds }) => {
+        .then(({ data, e2eeEnabled, securityKeyResetPending, lastActiveScenarioId, compareScenarioIds: serverCompareIds }) => {
+          if (cancelled) return;
+          setResetStatus({ key: loadRequestKey, safe: securityKeyResetPending === false });
           if (!userId) {
             setLoadedRequestKey(loadRequestKey);
             return;
           }
           const list = data ?? [];
           const keyName = e2eeKeyName(userId);
+          // 개발 키도 서버의 현재 상태가 명시적으로 안전하다고 확인된 뒤에만 기록한다.
+          // pending 또는 구버전 응답에서는 기존 키와 백업 표시를 그대로 둔다.
+          if (isDevMode() && securityKeyResetPending === false) {
+            const key = localStorage.getItem(keyName) || DEV_E2EE_KEY;
+            localStorage.setItem(keyName, key);
+            localStorage.setItem(e2eeBackedUpKeyName(userId), 'true');
+            setIsBackupKeyBackedUp(true);
+            if (localKey !== key) {
+              setLocalKey(key);
+              return;
+            }
+          }
           const activeKey = localKey || localStorage.getItem(keyName);
 
           // 키를 요구할지는 서버 기록(e2eeEnabled)으로 판단한다. 예전에는 "받아 온 payload가
@@ -736,9 +738,19 @@ export function useScenarios() {
           // (route.ts의 `Boolean(e2eeEnabledAt) || hasCiphertext`) 이 항이 false를 true로 뒤집을 일은
           // 없다.
           const hasCiphertext = list.some(s => isEncryptedPayload(s.data));
-          const keyRequired = e2eeEnabled === true || hasCiphertext;
+          const keyRequired = e2eeEnabled === true || hasCiphertext || securityKeyResetPending === true;
 
           if (!activeKey) {
+            if (securityKeyResetPending === true && !hasCiphertext) {
+              setLoadErrorState({ key: loadRequestKey, message: '보안키 초기화가 보류되어 새 키를 발급할 수 없습니다. 기존 보안키로 로그인해 주세요.' });
+              setLoadedRequestKey(loadRequestKey);
+              return;
+            }
+            if (securityKeyResetPending !== false && !keyRequired) {
+              setLoadErrorState({ key: loadRequestKey, message: '계정 상태를 확인할 수 없어 새 보안키 발급을 중단했습니다. 다시 시도해 주세요.' });
+              setLoadedRequestKey(loadRequestKey);
+              return;
+            }
             if (keyRequired) {
               // 잠긴 계정인데 이 브라우저에는 키가 없다. 시나리오 이름만 남기고 데이터는
               // 자리표시자로 덮어 복구를 요구한다 — 평문으로 남아 있던 행도 마찬가지다.
@@ -752,8 +764,8 @@ export function useScenarios() {
                   analyzedParamsHash: s.analyzedParamsHash ?? null,
                 };
               }));
-              restoreActiveScenarioId(list, userId, lastActiveScenarioId);
-              restoreCompareScenarioIds(list, serverCompareIds);
+              restoreActiveScenarioId(list, userId, lastActiveScenarioId, securityKeyResetPending === false);
+              restoreCompareScenarioIds(list, serverCompareIds, securityKeyResetPending === false);
               setNeedsKeyRestore(true);
               // 잠겼다는데 대조할 암호문이 없으면 handleRestoreKey는 맞는 키도 받아들일 수 없다.
               // 그 상태를 모달에 알려 초기화 버튼을 처음부터 열어 준다 — 그렇지 않으면 사용자는
@@ -806,6 +818,11 @@ export function useScenarios() {
 
           // 여기부터는 이 브라우저에 키가 있다.
           if (list.length === 0) {
+            if (securityKeyResetPending !== false) {
+              setLoadErrorState({ key: loadRequestKey, message: '계정 상태를 확인할 수 없어 시나리오 생성을 중단했습니다. 기존 보안키를 보관해 주세요.' });
+              setLoadedRequestKey(loadRequestKey);
+              return;
+            }
             setLocalKey(activeKey);
             const loaded = loadParams();
             const migrated = convertToRepresentativeAssets(migrateParams(loaded || initialParams, etfTickers));
@@ -858,8 +875,8 @@ export function useScenarios() {
             setScenarios(decryptedList);
             setNeedsKeyRestore(hasDecryptionFailure);
 
-            restoreActiveScenarioId(decryptedList, userId, lastActiveScenarioId);
-            restoreCompareScenarioIds(decryptedList, serverCompareIds);
+            restoreActiveScenarioId(decryptedList, userId, lastActiveScenarioId, securityKeyResetPending === false);
+            restoreCompareScenarioIds(decryptedList, serverCompareIds, securityKeyResetPending === false);
             setLoadedRequestKey(loadRequestKey);
 
             // 평문 행을 지금 암호화해 되돌린다. 다음 편집을 기다리면 그 사이에 다른 브라우저가
@@ -872,7 +889,7 @@ export function useScenarios() {
             //
             // 열 암호문이 애초에 없었던 레거시 평문 계정은 hasDecryptionFailure가 false라
             // 정상적으로 통과한다 — 키와 어긋날 암호문 자체가 없기 때문이다.
-            if (hasDecryptionFailure) return;
+            if (hasDecryptionFailure || securityKeyResetPending !== false) return;
 
             // 화면을 그린 뒤에 돌린다. 실패해도 데이터는 읽히는 상태이므로 사용자를 막지 않는다.
             for (const id of plaintextIds) {
@@ -905,6 +922,7 @@ export function useScenarios() {
           });
         })
         .catch(async err => {
+          if (cancelled) return;
           if (err instanceof ScenarioRequestError && err.status === 401) {
             // 서버가 더는 이 JWT의 사용자를 인정하지 않는다. 오류 화면에 가두면 "다시 시도"가
             // 영원히 같은 401만 만든다. 로컬 세션 쿠키를 지우고 재로그인할 수 있게 보낸다.
@@ -916,10 +934,11 @@ export function useScenarios() {
           setLoadedRequestKey(loadRequestKey);
         });
     }
+    return () => { cancelled = true; };
     // The request lifecycle is keyed by the explicit state values below. Adding callback
     // identities would restart decryption while a request is in flight.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [status, localKey, retryCount, isLoaded]);
+  }, [status, session?.user?.id, localKey, retryCount, isLoaded]);
 
   // Get current active params
   const activeParams = scenarios.find(s => s.id === activeScenarioId)?.data || initialParams;
@@ -927,14 +946,14 @@ export function useScenarios() {
   // 발급 모달에 무엇을 보여 줄지. 발급이 진행 중이면 그것을, 아니면 "키는 있는데 백업이
   // 확인되지 않은" 상태를 보여 준다. 후자는 발급 도중 창을 닫았거나 이메일 전송이 실패한
   // 채로 넘어간 사용자를 다음 접속에서 자동으로 구제한다.
-  const keyNotice: KeyNotice | null = keyIssuance
-    ?? (localKey && !isBackupKeyBackedUp ? { status: 'unbacked', key: localKey } : null);
+  const keyNotice: KeyNotice | null = needsKeyRestore ? null : (keyIssuance
+    ?? (localKey && !isBackupKeyBackedUp ? { status: 'unbacked', key: localKey } : null));
 
   // Auto-save debounced
   useEffect(() => {
     // 키가 없으면 서버 데이터를 기본값으로 덮어쓰지 않는다. 지켜야 할 대상은 암호문만이
     // 아니다 — 잠긴 계정의 아직 평문인 행도 자리표시자로 덮여 있어 똑같이 위험하다.
-    if (needsKeyRestore) return;
+    if (needsKeyRestore || readOnly) return;
     if (isLoaded && activeScenarioId) {
       const activeScenario = scenarios.find(s => s.id === activeScenarioId);
       // 방어선. 지금은 로드/생성 경로 모두 평문 params만 상태에 넣으므로 이 조건이 거짓이 될
@@ -996,7 +1015,7 @@ export function useScenarios() {
         }
       }
     }
-  }, [activeParams, isLoaded, status, activeScenarioId, scenarios, localKey, needsKeyRestore, session?.user?.id]);
+  }, [activeParams, isLoaded, status, activeScenarioId, scenarios, localKey, needsKeyRestore, session?.user?.id, readOnly]);
 
   // Alert user when they try to leave the page with unsaved changes
   useEffect(() => {
@@ -1025,6 +1044,7 @@ export function useScenarios() {
   }, [scenarios, activeScenarioId, isLoaded]);
 
   const handleUpdateActiveParams = useCallback((newParams: SimulationParams | ((prev: SimulationParams) => SimulationParams)) => {
+    if (readOnly) return;
     setScenarios(prev => prev.map(s => {
       if (s.id === activeScenarioId) {
         const nextData = typeof newParams === 'function' ? newParams(s.data) : newParams;
@@ -1032,7 +1052,7 @@ export function useScenarios() {
       }
       return s;
     }));
-  }, [activeScenarioId]);
+  }, [activeScenarioId, readOnly]);
 
 
   const handleDuplicateScenario = async (
@@ -1054,6 +1074,7 @@ export function useScenarios() {
   };
 
   const handleDeleteScenario = async (id: string) => {
+    if (readOnly) return;
     const target = scenarios.find(s => s.id === id);
     if (!target) return;
     if (target.isDefault) {
@@ -1088,6 +1109,7 @@ export function useScenarios() {
   };
 
   const handleRenameScenario = async (id: string, newName: string) => {
+    if (readOnly) return;
     setScenarios(prev => prev.map(s => s.id === id ? { ...s, name: newName } : s));
     if (status === 'authenticated' && !id.startsWith('local-')) {
       try {
@@ -1118,7 +1140,7 @@ export function useScenarios() {
     }
     setCompareScenarioIds(next);
     // 비교 대상은 결과 화면을 바꾸는 결정이므로 다음 로그인까지 남아야 한다.
-    if (status === 'authenticated') persistCompareScenarioIds(next);
+    if (status === 'authenticated' && !readOnly) persistCompareScenarioIds(next);
   };
 
   /**
@@ -1132,6 +1154,7 @@ export function useScenarios() {
    * 「분석 시작」을 누른 바로 그 순간 결과가 stale로 판정되어 대시보드가 사라진다.
    */
   const setScenarioAnalyzed = useCallback((id: string, analyzed: boolean, params?: SimulationParams) => {
+    if (readOnly) return;
     const analyzedAt = analyzed ? new Date().toISOString() : null;
     const analyzedParamsHash = analyzed && params ? scenarioAnalysisHash(params) : null;
     setScenarios(prev => prev.map(s => (s.id === id ? { ...s, analyzedAt, analyzedParamsHash } : s)));
@@ -1145,9 +1168,10 @@ export function useScenarios() {
       return;
     }
     if (status === 'authenticated') persistScenarioAnalyzed(id, analyzed, analyzedParamsHash);
-  }, [status]);
+  }, [status, readOnly]);
 
   const handleUpdateScenarioData = useCallback(async (id: string, newData: SimulationParams) => {
+    if (readOnly) return false;
     setScenarios(prev => prev.map(s => {
       if (s.id === id) {
         return { ...s, data: newData };
@@ -1162,7 +1186,7 @@ export function useScenarios() {
         console.error('[E2EE] Refusing to save imported scenario without a key');
         setSaveStatus('error');
         alert('보안키가 준비되지 않아 저장할 수 없습니다. 페이지를 새로고침해 주세요.');
-        return;
+        return false;
       }
       try {
         const payloadToSave: EncryptedData = await encryptData(newData, localKey, userId);
@@ -1182,12 +1206,14 @@ export function useScenarios() {
         console.error('Failed to save imported scenario data:', err);
         setSaveStatus('error');
         alert('가져온 시나리오를 저장하지 못했습니다. 화면의 내용은 아직 서버에 반영되지 않았습니다. 잠시 후 다시 시도해 주세요.');
+        return false;
       }
     } else {
       saveParams(newData);
       lastSavedParamsRef.current[id] = JSON.stringify(newData);
     }
-  }, [status, localKey, session]);
+    return true;
+  }, [status, localKey, session, readOnly]);
 
   // 파일 불러오기도 다른 로드 경로와 같은 정제(migrateParams)를 지나야 한다. 예전에는
   // ScenarioManager가 `json.userProfile`의 존재만 확인하고 handleUpdateScenarioData로
@@ -1216,6 +1242,7 @@ export function useScenarios() {
     handleDeleteScenario,
     handleRenameScenario,
     isLoaded,
+    readOnly,
     localKey,
     needsKeyRestore,
     restoreError,
@@ -1249,10 +1276,10 @@ export function useScenarios() {
         // 예전 주석은 "복구 모달이 떴다는 것은 애초에 암호문이 있었다는 뜻"이라고 적었지만
         // 더는 참이 아니다. 서버 플래그(e2eeEnabled)만으로도 모달이 뜨므로, 행이 전부 평문인
         // 계정도 여기에 도달한다. 그 계정에서는 맞는 키도 여기서 막히므로 restoreUnverifiable로
-        // 모달에 알려 초기화 버튼을 처음부터 열어 둔다. 그 초기화는 읽히는 평문을 보존한다.
+        // 모달에 알린다. 초기화 기능은 데이터 보호를 위해 일시 중단되어 있다.
         if (encryptedItems.length === 0) {
           setRestoreUnverifiable(true);
-          setRestoreError('서버에서 암호화된 데이터를 찾지 못해 보안키를 확인할 수 없습니다. 아래에서 데이터를 유지한 채 새 보안키를 발급받을 수 있습니다.');
+          setRestoreError('서버에서 암호화된 데이터를 찾지 못해 보안키를 확인할 수 없습니다. 새 보안키 발급은 데이터 보호를 위해 일시적으로 이용할 수 없습니다.');
           return false;
         }
 

@@ -13,14 +13,19 @@ vi.mock('@/infrastructure/db/prisma', () => ({
   prisma: {
     user: {
       findUnique: vi.fn(),
+      findUniqueOrThrow: vi.fn(),
       update: vi.fn(),
       updateMany: vi.fn(),
     },
     scenario: {
       findUnique: vi.fn(),
-      update: vi.fn(),
+      findFirst: vi.fn(),
+      findUniqueOrThrow: vi.fn(),
+      updateMany: vi.fn(),
       delete: vi.fn(),
+      deleteMany: vi.fn(),
     },
+    $transaction: vi.fn(),
   },
 }));
 
@@ -36,7 +41,7 @@ const plain = { userProfile: { currentAge: 40 } };
 const mockedGetServerSession = vi.mocked(getServerSession);
 const mockedUserFindUnique = vi.mocked(prisma.user.findUnique);
 const mockedUpdateMany = vi.mocked(prisma.user.updateMany);
-const mockedScenarioUpdate = vi.mocked(prisma.scenario.update);
+const mockedScenarioUpdate = vi.mocked(prisma.scenario.updateMany);
 
 function put(data: unknown) {
   return PUT(
@@ -53,9 +58,9 @@ function stubUser(
   lastActiveScenarioId: string | null = null,
   compareScenarioIds: string | null = null,
 ) {
-  mockedUserFindUnique.mockResolvedValue(
-    { id: USER_ID, e2eeEnabledAt, lastActiveScenarioId, compareScenarioIds } as never
-  );
+  const user = { id: USER_ID, e2eeEnabledAt, lastActiveScenarioId, compareScenarioIds } as never;
+  mockedUserFindUnique.mockResolvedValue(user);
+  vi.mocked(prisma.user.findUniqueOrThrow).mockResolvedValue(user);
 }
 
 function putBody(body: unknown) {
@@ -77,16 +82,45 @@ function del(id: string) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(prisma.$transaction).mockImplementation((async (callback: (tx: typeof prisma) => unknown) => callback(prisma)) as never);
   mockedGetServerSession.mockResolvedValue({ user: { id: USER_ID } } as never);
   mockedUpdateMany.mockResolvedValue({ count: 1 });
   vi.mocked(prisma.scenario.findUnique).mockResolvedValue({
     id: SCENARIO_ID, userId: USER_ID, name: 'x', isDefault: false,
     data: '{}', createdAt: new Date(0), updatedAt: new Date(0),
   } as never);
-  mockedScenarioUpdate.mockResolvedValue({
+  mockedScenarioUpdate.mockResolvedValue({ count: 1 });
+  vi.mocked(prisma.scenario.deleteMany).mockResolvedValue({ count: 1 });
+  vi.mocked(prisma.scenario.findUniqueOrThrow).mockResolvedValue({
     id: SCENARIO_ID, userId: USER_ID, name: 'x', isDefault: false,
     data: JSON.stringify(encrypted), createdAt: new Date(0), updatedAt: new Date(0),
   } as never);
+});
+
+describe('pending reset protects existing scenario and legacy mirror', () => {
+  test('empty update returns the current scenario without writes', async () => {
+    stubUser(null);
+    vi.mocked(prisma.scenario.findFirst).mockResolvedValue({ id: SCENARIO_ID, userId: USER_ID, data: '{}' } as never);
+    const response = await putBody({});
+    expect(response.status).toBe(200);
+    expect((await response.json()).data).toMatchObject({ id: SCENARIO_ID, data: {} });
+    expect(mockedScenarioUpdate).not.toHaveBeenCalled();
+    expect(prisma.user.update).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+  test('rejects deletion during pending reset', async () => {
+    mockedUserFindUnique.mockResolvedValue({ id: USER_ID, securityKeyResetPending: true } as never);
+    expect((await del(SCENARIO_ID)).status).toBe(409);
+    expect(prisma.scenario.delete).not.toHaveBeenCalled();
+  });
+  test('rejects an encrypted autosave made with an unverified stale key', async () => {
+    mockedUserFindUnique.mockResolvedValue({ id: USER_ID, e2eeEnabledAt: null, securityKeyResetPending: true } as never);
+    vi.mocked(prisma.scenario.findUnique).mockResolvedValue({ id: SCENARIO_ID, userId: USER_ID, isDefault: true, data: JSON.stringify(plain) } as never);
+    const response = await put(encrypted);
+    expect(response.status).toBe(409);
+    expect(mockedScenarioUpdate).not.toHaveBeenCalled();
+    expect(prisma.user.update).not.toHaveBeenCalled();
+  });
 });
 
 describe('PUT /api/scenarios/[id] — E2EE 잠금 플래그', () => {
@@ -174,7 +208,7 @@ describe('PUT /api/scenarios/[id] — 분석 표시', () => {
 
     expect(res.status).toBe(200);
     expect(mockedScenarioUpdate).toHaveBeenCalledWith({
-      where: { id: SCENARIO_ID },
+      where: { id: SCENARIO_ID, userId: USER_ID, user: { securityKeyResetPending: false } },
       data: { analyzedAt: expect.any(Date) },
     });
   });
@@ -186,7 +220,7 @@ describe('PUT /api/scenarios/[id] — 분석 표시', () => {
 
     expect(res.status).toBe(200);
     expect(mockedScenarioUpdate).toHaveBeenCalledWith({
-      where: { id: SCENARIO_ID },
+      where: { id: SCENARIO_ID, userId: USER_ID, user: { securityKeyResetPending: false } },
       data: { analyzedAt: null, analyzedParamsHash: null },
     });
   });
@@ -200,7 +234,7 @@ describe('PUT /api/scenarios/[id] — 분석 표시', () => {
 
     expect(res.status).toBe(200);
     expect(mockedScenarioUpdate).toHaveBeenCalledWith({
-      where: { id: SCENARIO_ID },
+      where: { id: SCENARIO_ID, userId: USER_ID, user: { securityKeyResetPending: false } },
       data: { analyzedAt: expect.any(Date), analyzedParamsHash: 'v1:0123456789abcdef' },
     });
   });
@@ -214,7 +248,7 @@ describe('PUT /api/scenarios/[id] — 분석 표시', () => {
 
     expect(res.status).toBe(200);
     expect(mockedScenarioUpdate).toHaveBeenCalledWith({
-      where: { id: SCENARIO_ID },
+      where: { id: SCENARIO_ID, userId: USER_ID, user: { securityKeyResetPending: false } },
       data: { analyzedAt: expect.any(Date), analyzedParamsHash: null },
     });
   });
@@ -227,7 +261,7 @@ describe('PUT /api/scenarios/[id] — 분석 표시', () => {
 
     expect(res.status).toBe(200);
     expect(mockedScenarioUpdate).toHaveBeenCalledWith({
-      where: { id: SCENARIO_ID },
+      where: { id: SCENARIO_ID, userId: USER_ID, user: { securityKeyResetPending: false } },
       data: { analyzedAt: null, analyzedParamsHash: null },
     });
   });
@@ -241,7 +275,7 @@ describe('PUT /api/scenarios/[id] — 분석 표시', () => {
 
     expect(res.status).toBe(200);
     expect(mockedScenarioUpdate).toHaveBeenCalledWith({
-      where: { id: SCENARIO_ID },
+      where: { id: SCENARIO_ID, userId: USER_ID, user: { securityKeyResetPending: false } },
       data: { analyzedAt: expect.any(Date) },
     });
   });
@@ -290,7 +324,7 @@ describe('PUT /api/scenarios/[id] — 분석 표시', () => {
 
     expect(res.status).toBe(200);
     expect(mockedScenarioUpdate).toHaveBeenCalledWith({
-      where: { id: SCENARIO_ID },
+      where: { id: SCENARIO_ID, userId: USER_ID, user: { securityKeyResetPending: false } },
       data: { data: JSON.stringify(encrypted), analyzedAt: expect.any(Date) },
     });
   });

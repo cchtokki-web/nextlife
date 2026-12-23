@@ -49,26 +49,20 @@ describe('POST /api/auth/register', () => {
     findUserMock.mockResolvedValue({ id: 'existing' } as never);
     const response = await POST(request('user@example.com'));
     expect(response.status).toBe(409);
-    expect(await response.json()).toMatchObject({ code: 'ACCOUNT_RESET_REQUIRED' });
+    expect(await response.json()).toMatchObject({ code: 'KEY_RESET_DISABLED' });
     expect(sendEmailMock).not.toHaveBeenCalled();
     expect(updateUserMock).not.toHaveBeenCalled();
     expect(createUserMock).not.toHaveBeenCalled();
   });
 
-  test('초기화를 확인하면 새 키를 보낸 뒤 로그인 시 데이터 삭제를 예약한다', async () => {
+  test('기존 클라이언트의 초기화 확인도 차단한다', async () => {
     findUserMock.mockResolvedValue({ id: 'existing' } as never);
     const response = await POST(request('user@example.com', true));
-    expect(response.status).toBe(200);
-    expect(sendEmailMock).toHaveBeenCalledWith('user@example.com', 'ABC234');
-    expect(updateUserMock).toHaveBeenCalledWith({
-      where: { id: 'existing' },
-      data: {
-        securityKeyHash: 'hashed-key',
-        securityKeyResetPending: true,
-        emailVerified: null,
-      },
-    });
-    expect(await response.json()).toMatchObject({ resetPending: true });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: 'KEY_RESET_DISABLED' });
+    expect(sendEmailMock).not.toHaveBeenCalled();
+    expect(updateUserMock).not.toHaveBeenCalled();
+    expect(createUserMock).not.toHaveBeenCalled();
   });
 
   test('메일 발송에 실패하면 새 계정도 기존 계정 변경도 수행하지 않는다', async () => {

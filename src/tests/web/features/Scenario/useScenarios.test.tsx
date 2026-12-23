@@ -57,7 +57,10 @@ const encrypted = { isEncrypted: true, ciphertext: 'x', iv: 'y' };
 function mockFetch(routes: Record<string, unknown>) {
   return vi.fn(async (url: string, init?: RequestInit) => {
     const key = `${init?.method ?? 'GET'} ${url}`;
-    const body = routes[key] ?? routes[url] ?? { success: true };
+    let body = routes[key] ?? routes[url] ?? { success: true };
+    if (url === '/api/scenarios' && !init?.method && body && typeof body === 'object' && !('securityKeyResetPending' in body)) {
+      body = { securityKeyResetPending: false, ...body };
+    }
     return { ok: true, json: async () => body } as unknown as Response;
   });
 }
@@ -116,6 +119,161 @@ afterEach(() => {
   consoleError.mockRestore();
   consoleWarn.mockRestore();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+
+describe('pending reset issuance safety', () => {
+  test('stale local key and plaintext scenario cannot be edited or autosaved', async () => {
+    signedIn();
+    localStorage.setItem(KEY_NAME, 'STALE1');
+    localStorage.setItem(`nextlife_e2ee_backed_up_${USER_ID}`, 'true');
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': {
+      securityKeyResetPending: true, e2eeEnabled: false,
+      data: [{ id: 's1', name: 'default', isDefault: true, data: initialParams, createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString() }],
+    } }));
+    const { result } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+    const original = result.current.activeParams;
+    act(() => result.current.handleUpdateActiveParams({ ...original, baseExchangeRate: 9999 }));
+    expect(result.current.activeParams.baseExchangeRate).toBe(original.baseExchangeRate);
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 1700)); });
+    expect(fetchCalls().filter(isScenarioPut)).toHaveLength(0);
+    expect(encryptData).not.toHaveBeenCalled();
+  });
+  test('a stale dev status response after sign out cannot initialize a key', async () => {
+    vi.stubEnv('NEXT_PUBLIC_DEV_MODE', 'true');
+    signedIn();
+    let respond!: (value: Response) => void;
+    vi.stubGlobal('fetch', vi.fn((url: string) => url === '/api/scenarios'
+      ? new Promise<Response>(resolve => { respond = resolve; })
+      : Promise.resolve({ ok: true, json: async () => ({ success: true }) } as Response)));
+    const { rerender } = renderHook(() => useScenarios());
+    await waitFor(() => expect(respond).toBeDefined());
+    signedOut();
+    rerender();
+    await act(async () => respond({ ok: true, json: async () => ({ data: [], securityKeyResetPending: false }) } as Response));
+    expect(localStorage.getItem(KEY_NAME)).toBeNull();
+  });
+
+  test('dev mode waits for live status and blocks unknown status', async () => {
+    vi.stubEnv('NEXT_PUBLIC_DEV_MODE', 'true');
+    signedIn();
+    let respond!: (value: Response) => void;
+    vi.stubGlobal('fetch', vi.fn((url: string) => url === '/api/scenarios'
+      ? new Promise<Response>(resolve => { respond = resolve; })
+      : Promise.resolve({ ok: true, json: async () => ({ success: true }) } as Response)));
+    const writes = vi.spyOn(Storage.prototype, 'setItem');
+    const { result } = renderHook(() => useScenarios());
+    await waitFor(() => expect(respond).toBeDefined());
+    expect(localStorage.getItem(KEY_NAME)).toBeNull();
+    expect(writes.mock.calls.filter(([key]) => key === KEY_NAME || key === `nextlife_e2ee_backed_up_${USER_ID}`)).toEqual([]);
+    await act(async () => respond({ ok: true, json: async () => ({ data: [], e2eeEnabled: false }) } as Response));
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+    expect(result.current.loadError).toBeTruthy();
+    expect(localStorage.getItem(KEY_NAME)).toBeNull();
+    expect(scenarioPostCalls()).toHaveLength(0);
+    expect(sendKeyCalls()).toHaveLength(0);
+  });
+
+  test('dev pending account preserves stored key and backup flag without data writes', async () => {
+    vi.stubEnv('NEXT_PUBLIC_DEV_MODE', 'true');
+    signedIn();
+    localStorage.setItem(KEY_NAME, 'WRONG1');
+    const backupName = `nextlife_e2ee_backed_up_${USER_ID}`;
+    localStorage.setItem(backupName, 'false');
+    decryptData.mockRejectedValue(new Error('bad key'));
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': {
+      data: [{ id: 's1', name: 'x', isDefault: true, data: encrypted }],
+      securityKeyResetPending: true, lastActiveScenarioId: 's1',
+    } }));
+    const writes = vi.spyOn(Storage.prototype, 'setItem');
+    const { result } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.needsKeyRestore).toBe(true));
+    expect(localStorage.getItem(KEY_NAME)).toBe('WRONG1');
+    expect(localStorage.getItem(backupName)).toBe('false');
+    expect(result.current.keyNotice).toBeNull();
+    expect(writes.mock.calls.filter(([key]) => key === KEY_NAME || key === backupName)).toEqual([]);
+    expect(fetchCalls().filter(isScenarioPut)).toHaveLength(0);
+    expect(scenarioPostCalls()).toHaveLength(0);
+    expect(sendKeyCalls()).toHaveLength(0);
+    writes.mockRestore();
+    vi.unstubAllEnvs();
+  });
+
+  test('dev pending account without a key offers restoration without creating one', async () => {
+    vi.stubEnv('NEXT_PUBLIC_DEV_MODE', 'true');
+    signedIn();
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': {
+      data: [{ id: 's1', name: 'x', isDefault: true, data: encrypted }],
+      securityKeyResetPending: true, lastActiveScenarioId: 's1',
+    } }));
+    const { result } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.needsKeyRestore).toBe(true));
+    expect(localStorage.getItem(KEY_NAME)).toBeNull();
+    expect(result.current.localKey).toBeNull();
+    expect(scenarioPostCalls()).toHaveLength(0);
+    expect(fetchCalls().filter(isScenarioPut)).toHaveLength(0);
+    expect(sendKeyCalls()).toHaveLength(0);
+    decryptData.mockResolvedValue(initialParams);
+    let restored = false;
+    await act(async () => { restored = await result.current.handleRestoreKey('ABC123'); });
+    expect(restored).toBe(true);
+    await waitFor(() => expect(result.current.needsKeyRestore).toBe(false));
+    expect(localStorage.getItem(KEY_NAME)).toBe('ABC123');
+    vi.unstubAllEnvs();
+  });
+
+  test('dev account with confirmed nonpending status initializes its key and loads', async () => {
+    vi.stubEnv('NEXT_PUBLIC_DEV_MODE', 'true');
+    signedIn();
+    decryptData.mockResolvedValue(initialParams);
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': {
+      data: [{ id: 's1', name: 'x', isDefault: true, data: encrypted }],
+      securityKeyResetPending: false, lastActiveScenarioId: 's1',
+    } }));
+    const { result } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+    expect(result.current.localKey).toBe('000000');
+    expect(localStorage.getItem(KEY_NAME)).toBe('000000');
+    expect(result.current.needsKeyRestore).toBe(false);
+    vi.unstubAllEnvs();
+  });
+
+  test('pending account can restore its existing key without issuing another', async () => {
+    signedIn();
+    decryptData.mockResolvedValue(initialParams);
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': { data: [{ id: 's1', name: 'x', isDefault: true, data: encrypted }], securityKeyResetPending: true } }));
+    const { result } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.needsKeyRestore).toBe(true));
+    let restored = false;
+    await act(async () => { restored = await result.current.handleRestoreKey('ABC123'); });
+    expect(restored).toBe(true);
+    expect(localStorage.getItem(KEY_NAME)).toBe('ABC123');
+    expect(sendKeyCalls()).toHaveLength(0);
+  });
+  test('does not migrate plaintext scenarios for pending accounts with a stored key', async () => {
+    signedIn();
+    localStorage.setItem(KEY_NAME, 'ABC234');
+    localStorage.setItem(`nextlife_e2ee_backed_up_${USER_ID}`, 'true');
+    encryptData.mockResolvedValue(encrypted);
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': { data: [{ id: 's1', name: 'existing', isDefault: true, data: initialParams }], securityKeyResetPending: true } }));
+    const { result } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+    expect(fetchCalls().filter(isScenarioPut)).toHaveLength(0);
+  });
+  test.each([true, undefined])('does not issue a key when server reset status is %s', async (pending) => {
+    signedIn();
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': { data: [], e2eeEnabled: false, securityKeyResetPending: pending } }));
+    const { result } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+    expect(localStorage.getItem(KEY_NAME)).toBeNull();
+    expect(result.current.localKey).toBeNull();
+    expect(result.current.keyNotice).toBeNull();
+    expect(sendKeyCalls()).toHaveLength(0);
+    expect(scenarioPostCalls()).toHaveLength(0);
+    expect(result.current.loadError).toBeTruthy();
+  });
 });
 
 describe('useScenarios — 비로그인', () => {
@@ -189,14 +347,24 @@ describe('useScenarios — 비로그인', () => {
   // 조작된 JSON의 expectancy: 1e9가 상태·엔진·저장소까지 그대로 들어갔고, 그 값은 오류
   // 없이 10억 번 도는 루프가 된다. 다른 로드 경로와 같은 정제를 지나야 한다.
   describe('importScenarioData', () => {
+    test('pending reset rejects an import instead of reporting success', async () => {
+      signedIn();
+      vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': { data: [], securityKeyResetPending: true } }));
+      const { result } = renderHook(() => useScenarios());
+      await waitFor(() => expect(result.current.isLoaded).toBe(true));
+      let imported: unknown;
+      await act(async () => { imported = await result.current.importScenarioData('s1', initialParams); });
+      expect(imported).toBe(false);
+    });
     test('불러온 JSON의 범위 밖 나이를 정제해 저장한다', async () => {
       signedOut();
       const { result } = renderHook(() => useScenarios());
       await waitFor(() => expect(result.current.isLoaded).toBe(true));
       saveParams.mockClear();
 
+      let imported: unknown;
       await act(async () => {
-        await result.current.importScenarioData('local-default', {
+        imported = await result.current.importScenarioData('local-default', {
           ...initialParams,
           userProfile: { ...initialParams.userProfile, expectancy: 1e9 },
         });
@@ -207,6 +375,7 @@ describe('useScenarios — 비로그인', () => {
       expect(result.current.activeParams.userProfile.expectancy)
         .toBe(initialParams.userProfile.expectancy);
       expect(saveParams).toHaveBeenCalled();
+      expect(imported).toBe(true);
     });
 
     test('시나리오 형태가 아닌 값을 넘겨도 기본값으로 복구해 저장한다', async () => {
@@ -561,7 +730,7 @@ describe('useScenarios — 로그인', () => {
           : { ok: true, json: async () => ({ success: true }) } as unknown as Response;
       }
       if (url === '/api/scenarios') {
-        return { ok: true, json: async () => ({ data: [] }) } as unknown as Response;
+        return { ok: true, json: async () => ({ data: [], securityKeyResetPending: false }) } as unknown as Response;
       }
       return { ok: true, json: async () => ({ success: true }) } as unknown as Response;
     }));
@@ -591,7 +760,7 @@ describe('useScenarios — 로그인', () => {
         return { ok: false, status: 400, json: async () => ({ error: rawError }) } as unknown as Response;
       }
       if (url === '/api/scenarios') {
-        return { ok: true, json: async () => ({ data: [] }) } as unknown as Response;
+        return { ok: true, json: async () => ({ data: [], securityKeyResetPending: false }) } as unknown as Response;
       }
       return { ok: true, json: async () => ({ success: true }) } as unknown as Response;
     }));
@@ -614,7 +783,7 @@ describe('useScenarios — 로그인', () => {
         } as unknown as Response;
       }
       if (url === '/api/scenarios') {
-        return { ok: true, json: async () => ({ data: [] }) } as unknown as Response;
+        return { ok: true, json: async () => ({ data: [], securityKeyResetPending: false }) } as unknown as Response;
       }
       return { ok: true, json: async () => ({ success: true }) } as unknown as Response;
     }));
@@ -1107,7 +1276,7 @@ describe('useScenarios — 재적재', () => {
       if (url === '/api/scenarios') {
         return {
           ok: true,
-          json: async () => ({ data: [{ id: 's1', name: 'x', isDefault: true, data: initialParams }] }),
+          json: async () => ({ data: [{ id: 's1', name: 'x', isDefault: true, data: initialParams }], securityKeyResetPending: false }),
         } as unknown as Response;
       }
       return { ok: true, json: async () => ({ success: true }) } as unknown as Response;
@@ -1273,7 +1442,7 @@ describe('useScenarios — 데이터 유실 방어', () => {
       if (url === '/api/scenarios') {
         return {
           ok: true,
-          json: async () => ({ data: [{ id: 's1', name: 'x', isDefault: true, data: initialParams }] }),
+          json: async () => ({ data: [{ id: 's1', name: 'x', isDefault: true, data: initialParams }], securityKeyResetPending: false }),
         } as unknown as Response;
       }
       return { ok: true, json: async () => ({ success: true }) } as unknown as Response;
@@ -1301,6 +1470,7 @@ describe('useScenarios — 데이터 유실 방어', () => {
           json: async () => ({
             data: [{ id: 's1', name: 'x', isDefault: true, data: encrypted }],
             e2eeEnabled: true,
+            securityKeyResetPending: false,
           }),
         } as unknown as Response;
       }
@@ -1314,7 +1484,9 @@ describe('useScenarios — 데이터 유실 방어', () => {
       ...initialParams,
       userProfile: { ...initialParams.userProfile, currentAge: 62 },
     };
-    await act(async () => { await result.current.handleUpdateScenarioData('s1', imported); });
+    let saved: unknown;
+    await act(async () => { saved = await result.current.handleUpdateScenarioData('s1', imported); });
+    expect(saved).toBe(false);
 
     // 저장됨으로 기록하지 않았으므로 자동저장이 같은 데이터를 다시 시도하고, 그것도 500이라
     // 최종 상태는 오류다. 기록해 버렸다면 자동저장은 아예 돌지 않고 조용히 끝났을 것이다.
@@ -1336,7 +1508,7 @@ describe('useScenarios — 데이터 유실 방어', () => {
       if (url === '/api/scenarios') {
         return {
           ok: true,
-          json: async () => ({ data: [{ id: 's1', name: 'x', isDefault: true, data: initialParams }] }),
+          json: async () => ({ data: [{ id: 's1', name: 'x', isDefault: true, data: initialParams }], securityKeyResetPending: false }),
         } as unknown as Response;
       }
       return { ok: true, json: async () => ({ success: true }) } as unknown as Response;
@@ -1373,7 +1545,8 @@ describe('useScenarios — 데이터 유실 방어', () => {
 
     expect(accepted).toBe(false);
     expect(localStorage.getItem(KEY_NAME)).toBeNull();
-    expect(result.current.restoreError).toBeTruthy();
+    expect(result.current.restoreError).toContain('일시적으로 이용할 수 없습니다');
+    expect(result.current.restoreError).not.toContain('발급받을 수 있습니다');
   });
 
   // 잠겼다는데 대조할 암호문이 없으면 맞는 키도 검증할 수 없다. 그 사실을 모달에 알리지 않으면

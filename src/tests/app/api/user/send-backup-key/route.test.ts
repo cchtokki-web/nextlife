@@ -3,11 +3,11 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 vi.mock('next-auth/next', () => ({ getServerSession: vi.fn() }));
 vi.mock('@/core/utils/authOptions', () => ({ authOptions: {} }));
 vi.mock('@/infrastructure/db/prisma', () => ({
-  prisma: { user: { findUnique: vi.fn(), update: vi.fn() } },
+  prisma: { user: { findUnique: vi.fn(), updateMany: vi.fn() } },
 }));
 vi.mock('@/core/utils/emailSender', () => ({ sendSecurityKeyEmail: vi.fn() }));
 vi.mock('@/core/utils/rateLimiter', () => ({ isRateLimited: vi.fn(() => false) }));
-vi.mock('bcrypt', () => ({ default: { hash: vi.fn(async () => 'hashed-key') } }));
+vi.mock('bcrypt', () => ({ default: { hash: vi.fn(async () => 'hashed-key'), compare: vi.fn(async () => false) } }));
 
 import { getServerSession } from 'next-auth/next';
 import { prisma } from '@/infrastructure/db/prisma';
@@ -17,7 +17,7 @@ import { POST } from '@/app/api/user/send-backup-key/route';
 
 const getSessionMock = vi.mocked(getServerSession);
 const findUserMock = vi.mocked(prisma.user.findUnique);
-const updateUserMock = vi.mocked(prisma.user.update);
+const updateUserMock = vi.mocked(prisma.user.updateMany);
 const sendEmailMock = vi.mocked(sendSecurityKeyEmail);
 const rateLimitMock = vi.mocked(isRateLimited);
 
@@ -33,8 +33,8 @@ describe('POST /api/user/send-backup-key', () => {
     vi.clearAllMocks();
     rateLimitMock.mockReturnValue(false);
     getSessionMock.mockResolvedValue({ user: { id: 'user-1', email: 'user@example.com' } } as never);
-    findUserMock.mockResolvedValue({ email: 'user@example.com' } as never);
-    updateUserMock.mockResolvedValue({} as never);
+    findUserMock.mockResolvedValue({ email: 'user@example.com', securityKeyResetPending: false } as never);
+    updateUserMock.mockResolvedValue({ count: 1 });
     sendEmailMock.mockResolvedValue({} as never);
   });
 
@@ -64,11 +64,27 @@ describe('POST /api/user/send-backup-key', () => {
     expect(response.status).toBe(409);
   });
 
+  test('보류 중인 계정의 기존 키를 다른 키로 바꾸지 않는다', async () => {
+    findUserMock.mockResolvedValue({ email: 'user@example.com', securityKeyHash: 'existing-hash', securityKeyResetPending: true } as never);
+    const response = await POST(request({ key: 'ABC234' }));
+    expect(response.status).toBe(409);
+    expect(updateUserMock).not.toHaveBeenCalled();
+    expect(sendEmailMock).not.toHaveBeenCalled();
+  });
+
+  test('보류 상태가 조회 뒤 바뀌면 메일을 보내지 않는다', async () => {
+    updateUserMock.mockResolvedValue({ count: 0 });
+    const response = await POST(request({ key: 'ABC234' }));
+    expect(response.status).toBe(409);
+    expect(updateUserMock).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'user-1', securityKeyResetPending: false } }));
+    expect(sendEmailMock).not.toHaveBeenCalled();
+  });
+
   test('새 키 해시를 저장한 뒤 가입 이메일로 보낸다', async () => {
     const response = await POST(request({ key: 'abc234' }));
     expect(response.status).toBe(200);
     expect(updateUserMock).toHaveBeenCalledWith({
-      where: { id: 'user-1' },
+      where: { id: 'user-1', securityKeyResetPending: false },
       data: { securityKeyHash: 'hashed-key', emailVerified: expect.any(Date) },
     });
     expect(sendEmailMock).toHaveBeenCalledWith('user@example.com', 'ABC234');

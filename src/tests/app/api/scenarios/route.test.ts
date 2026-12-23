@@ -67,10 +67,35 @@ function row(id: string, data: unknown): ScenarioRow {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  Object.assign(prisma, { $executeRaw: vi.fn().mockResolvedValue(1), $transaction: (fn: (tx: typeof prisma) => unknown) => fn(prisma) });
   mockedGetServerSession.mockResolvedValue({ user: { id: USER_ID } } as never);
   mockedUpdateMany.mockResolvedValue({ count: 1 });
   vi.mocked(prisma.scenario.count).mockResolvedValue(0);
   mockedIsDevMode.mockReturnValue(false);
+});
+
+describe('pending reset read-only', () => {
+  test('POST rejects creation without touching scenarios', async () => {
+    mockedFindUnique.mockResolvedValue({ id: USER_ID, securityKeyResetPending: true } as never);
+    const res = await POST(new Request('http://localhost/api/scenarios', {
+      method: 'POST', body: JSON.stringify({ name: 'x', data: plain }),
+    }));
+    expect(res.status).toBe(409);
+    expect(prisma.scenario.create).not.toHaveBeenCalled();
+    expect(prisma.scenario.update).not.toHaveBeenCalled();
+  });
+
+  test('GET returns duplicate defaults without deleting or backfilling', async () => {
+    mockedFindUnique.mockResolvedValue({
+      id: USER_ID, securityKeyResetPending: true, e2eeEnabledAt: null,
+      scenarios: [{ ...row('s1', encrypted), userId: USER_ID }, { ...row('s2', plain), isDefault: true, userId: USER_ID }],
+    } as never);
+    const res = await GET(new Request('http://localhost/api/scenarios'));
+    expect((await res.json()).data).toHaveLength(2);
+    expect(prisma.scenario.deleteMany).not.toHaveBeenCalled();
+    expect(prisma.scenario.create).not.toHaveBeenCalled();
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
+  });
 });
 
 // 목록과 같은 응답으로 돌려줘야 한다. 따로 요청하면 목록이 먼저 도착하는 순간 첫 시나리오가

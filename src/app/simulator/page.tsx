@@ -86,6 +86,7 @@ export default function Home() {
     saveStatus,
     lastSaved,
     loadError,
+    readOnly,
     handleRetryLoad,
     keyNotice,
     handleAcknowledgeKey,
@@ -422,6 +423,7 @@ export default function Home() {
     const canReanalyze = !analysisIsCurrent || analysisFailed;
     return (
     <main className={styles.main}>
+      {readOnly && <div role="alert" style={{ padding: '1rem', background: '#7f1d1d', color: 'white' }}>보안키 초기화가 보류 중이거나 계정 상태를 확인할 수 없어 읽기 전용입니다. 변경 사항은 저장되지 않습니다.</div>}
       <Header
         saveStatus={saveStatus}
         isSaving={isSaving}

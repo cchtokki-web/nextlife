@@ -137,32 +137,15 @@ export const authOptions: NextAuthOptions = {
         }
 
 
-        // 재발급 요청만으로는 데이터를 지우지 않는다. 이메일로 받은 새 키를 맞게 입력해
-        // 이메일 소유가 확인된 이 순간에만 삭제하며, 두 변경은 한 트랜잭션으로 묶는다.
-        if (isSecurityKeyValid && user.securityKeyResetPending) {
-          await prisma.$transaction([
-            prisma.scenario.deleteMany({ where: { userId: user.id } }),
-            prisma.user.update({
-              where: { id: user.id },
-              data: {
-                securityKeyResetPending: false,
-                simulationData: null,
-                e2eeEnabledAt: null,
-                // 위 deleteMany가 시나리오를 전부 지웠다. 함께 비우지 않으면 마지막 선택과
-                // 비교 목록이 존재하지 않는 시나리오를 가리킨 채 남는다.
-                lastActiveScenarioId: null,
-                compareScenarioIds: null,
-              },
-            }),
-            prisma.verificationToken.deleteMany({ where: { identifier: email } }),
-          ]);
-        }
+        // 이전에 재발급된 키로도 로그인은 허용하되, 보류 표시와 기존 데이터는 보존한다.
+        // 이전 키가 이미 무효화된 경우 데이터 복구는 별도로 해결해야 한다.
 
         return {
           id: user.id,
           email: user.email,
           name: user.name,
           tier: user.tier,
+          securityKeyResetPending: user.securityKeyResetPending,
         };
       }
     })
@@ -175,12 +158,15 @@ export const authOptions: NextAuthOptions = {
       if (user) {
         token.id = user.id;
         token.tier = user.tier || 'basic';
+        token.securityKeyResetPending = user.securityKeyResetPending;
       }
       return token;
     },
     async session({ session, token }) {
       if (token && session.user) {
         session.user.id = token.id as string;
+        session.user.securityKeyResetPending = typeof token.securityKeyResetPending === 'boolean'
+          ? token.securityKeyResetPending : undefined;
         if (token.tier) {
           session.user.tier = token.tier as string;
         }
