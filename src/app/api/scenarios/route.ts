@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getAppSession } from '@/core/utils/getAppSession';
+import { expectedIdentityError } from '@/core/utils/expectedIdentity';
 import { prisma } from '@/infrastructure/db/prisma';
 import { markE2eeEnabled } from '@/infrastructure/db/e2ee';
 import { isEncryptedPayload } from '@/core/utils/crypto';
@@ -7,13 +8,15 @@ import { isDevMode } from '@/core/utils/isDevMode';
 import { MAX_SCENARIO_COUNT } from '@/core/utils/scenarioLimits';
 import { parseCompareScenarioIds } from '@/core/utils/compareScenarios';
 
-export async function GET(_req: Request) {
+export async function GET(req: Request) {
   try {
     const session = await getAppSession();
 
     if (!session || !session.user || !session.user.id) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
+    const identityError = expectedIdentityError(req, session.user.id);
+    if (identityError) return identityError;
 
     const userId = session.user.id;
 
@@ -122,6 +125,8 @@ export async function POST(req: Request) {
     if (!session || !session.user || !session.user.id) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
+    const identityError = expectedIdentityError(req, session.user.id);
+    if (identityError) return identityError;
 
     const userId = session.user.id;
 

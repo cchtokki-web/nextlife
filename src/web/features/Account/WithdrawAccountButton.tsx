@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { UserX, AlertTriangle } from 'lucide-react';
 import { ModalShell } from '../../components/ui/ModalShell';
 import { Spinner } from '../../components/ui/Spinner';
@@ -9,7 +9,7 @@ import type { WithdrawOutcome } from './useWithdrawAccount';
 import { WITHDRAW_CONFIRM_PHRASE } from './useWithdrawAccount';
 
 interface WithdrawAccountButtonProps {
-  onWithdraw: () => Promise<WithdrawOutcome>;
+  onWithdraw: (() => Promise<WithdrawOutcome>) & { capture?: () => () => Promise<WithdrawOutcome> };
   /** 무엇을 잃는지 구체적으로 보여 주기 위한 값. 모르면 문구에서 생략한다. */
   scenarioCount?: number;
   /** 헤더가 공유 hover 상태를 쓰고 싶을 때만. 없으면 컴포넌트가 스스로 관리한다. */
@@ -19,7 +19,7 @@ interface WithdrawAccountButtonProps {
   labelClassName?: string;
 }
 
-type Step = 'idle' | 'confirm' | 'deleting' | 'done';
+type Step = 'idle' | 'confirm' | 'deleting' | 'done' | 'identity-changed';
 
 export const WithdrawAccountButton: React.FC<WithdrawAccountButtonProps> = ({
   onWithdraw,
@@ -30,6 +30,7 @@ export const WithdrawAccountButton: React.FC<WithdrawAccountButtonProps> = ({
   labelClassName,
 }) => {
   const [step, setStep] = useState<Step>('idle');
+  const confirmedAction = useRef<WithdrawAccountButtonProps['onWithdraw'] | null>(null);
   const [phrase, setPhrase] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [localHovered, setLocalHovered] = useState(false);
@@ -48,14 +49,19 @@ export const WithdrawAccountButton: React.FC<WithdrawAccountButtonProps> = ({
   };
 
   const submit = async () => {
-    if (!canDelete) return;
+    if (!canDelete || !confirmedAction.current) return;
     setStep('deleting');
     setError(null);
-    const outcome = await onWithdraw();
+    const outcome = await confirmedAction.current();
     if (outcome.ok) {
       // 삭제에 성공한 페이지는 내비게이션을 기다리는 시체다. 여기서 상호작용 가능한 상태로
       // 돌아가면 그 요청 하나가(쿠키는 아직 살아 있다) 계정을 부활시킬 수 있다.
       setStep('done');
+      return;
+    }
+    if (outcome.kind === 'identity-changed') {
+      setError(outcome.message);
+      setStep('identity-changed');
       return;
     }
     // 입력한 문구는 남긴다. 일시적인 네트워크 오류에 재입력을 요구할 이유가 없다.
@@ -67,7 +73,7 @@ export const WithdrawAccountButton: React.FC<WithdrawAccountButtonProps> = ({
     <>
       <button
         type="button"
-        onClick={() => setStep('confirm')}
+        onClick={() => { confirmedAction.current = onWithdraw.capture?.() ?? onWithdraw; setStep('confirm'); }}
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
         aria-label="회원 탈퇴"
@@ -102,6 +108,13 @@ export const WithdrawAccountButton: React.FC<WithdrawAccountButtonProps> = ({
       {step === 'done' && (
         <ModalShell title="회원 탈퇴">
           <Spinner label="탈퇴 처리가 끝났습니다. 잠시만 기다려 주세요..." />
+        </ModalShell>
+      )}
+
+      {step === 'identity-changed' && (
+        <ModalShell title="회원 탈퇴" onDismiss={close}>
+          <p role="alert">{error}</p>
+          <button type="button" onClick={close} style={secondaryButtonStyle}>닫기</button>
         </ModalShell>
       )}
 

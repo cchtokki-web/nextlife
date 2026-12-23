@@ -11,7 +11,7 @@ vi.mock('next-auth/react', () => ({
 }));
 
 import { useWithdrawAccount } from '@/web/features/Account/useWithdrawAccount';
-import { e2eeKeyName, SIMULATOR_PARAMS_KEY } from '@/infrastructure/storage/storageKeys';
+import { accountSimpleInputKey, accountSimulatorParamsKey, activeScenarioKeyName, e2eeBackedUpKeyName, e2eeKeyName, SIMULATOR_PARAMS_KEY } from '@/infrastructure/storage/storageKeys';
 
 const USER_ID = 'user-1';
 
@@ -50,6 +50,62 @@ function setup(opts?: { onBeforeSignOut?: () => void }) {
 }
 
 describe('useWithdrawAccount', () => {
+  test('a captured action cannot submit after A to B to A', async () => {
+    const fetchMock = respond(200);
+    vi.stubGlobal('fetch', fetchMock);
+    const { result, rerender } = renderHook(() => useWithdrawAccount());
+    const captured = result.current.capture();
+    sessionState.data = { user: { id: 'user-2' } }; rerender();
+    signedIn(); rerender();
+    let outcome!: Awaited<ReturnType<typeof captured>>;
+    await act(async () => { outcome = await captured(); });
+    expect(outcome).toMatchObject({ ok: false, kind: 'identity-changed' });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(signOut).not.toHaveBeenCalled();
+  });
+  test.each([false, true])('does not sign out a newer session after withdrawal (return to A: %s)', async (returnToA) => {
+    let resolveFetch!: (response: Response) => void;
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => { resolveFetch = resolve; })));
+    const otherId = 'user-2';
+    const accountKeys = [e2eeKeyName, e2eeBackedUpKeyName, activeScenarioKeyName, accountSimulatorParamsKey, accountSimpleInputKey];
+    for (const key of accountKeys) {
+      localStorage.setItem(key(USER_ID), 'account A');
+      localStorage.setItem(key(otherId), 'account B');
+    }
+    const onBeforeSignOut = vi.fn();
+    const { result, rerender } = renderHook(() => useWithdrawAccount({ onBeforeSignOut }));
+    let pending!: Promise<Awaited<ReturnType<ReturnType<typeof useWithdrawAccount>>>>;
+    act(() => { pending = result.current(); });
+    sessionState.data = { user: { id: otherId } };
+    rerender();
+    if (returnToA) {
+      signedIn();
+      rerender();
+    }
+    let outcome!: Awaited<typeof pending>;
+    await act(async () => {
+      resolveFetch({ ok: true, status: 200 } as Response);
+      outcome = await pending;
+    });
+    expect(outcome).toMatchObject({ ok: false, kind: 'identity-changed' });
+    for (const key of accountKeys) {
+      expect(localStorage.getItem(key(USER_ID))).toBe('account A');
+      expect(localStorage.getItem(key(otherId))).toBe('account B');
+    }
+    expect(localStorage.getItem(SIMULATOR_PARAMS_KEY)).toBe('{"x":1}');
+    expect(onBeforeSignOut).not.toHaveBeenCalled();
+    expect(signOut).not.toHaveBeenCalled();
+  });
+  test('account conflict preserves all local data and does not sign out', async () => {
+    vi.stubGlobal('fetch', respond(409, { error: 'Account changed' }));
+    const result = setup();
+    let outcome!: Awaited<ReturnType<ReturnType<typeof useWithdrawAccount>>>;
+    await act(async () => { outcome = await result.current(); });
+    expect(outcome.ok).toBe(false);
+    expect(localStorage.getItem(e2eeKeyName(USER_ID))).toBe('AAA111');
+    expect(localStorage.getItem(SIMULATOR_PARAMS_KEY)).toBe('{"x":1}');
+    expect(signOut).not.toHaveBeenCalled();
+  });
   test('성공하면 확인 문구를 담아 탈퇴를 요청한다', async () => {
     const fetchMock = respond(200, { success: true });
     vi.stubGlobal('fetch', fetchMock);
@@ -60,6 +116,7 @@ describe('useWithdrawAccount', () => {
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe('/api/user/withdraw');
     expect(init.method).toBe('POST');
+    expect(new Headers(init.headers).get('X-Expected-User-Id')).toBe(USER_ID);
     expect(JSON.parse(init.body as string)).toEqual({ confirm: '탈퇴' });
   });
 
@@ -122,7 +179,7 @@ describe('useWithdrawAccount', () => {
     expect(messages[1]).toContain('삭제되지 않았습니다');
   });
 
-  test('네트워크 오류에도 계정이 남아 있다고 알리고 아무것도 지우지 않는다', async () => {
+  test('네트워크 오류에는 계정 상태가 불확실하다고 알리고 아무것도 지우지 않는다', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline'); }));
     const result = setup();
 
@@ -130,7 +187,7 @@ describe('useWithdrawAccount', () => {
     await act(async () => { outcome = await result.current(); });
 
     expect(outcome.ok).toBe(false);
-    if (!outcome.ok) expect(outcome.message).toContain('삭제되지 않았습니다');
+    if (!outcome.ok) expect(outcome.message).toContain('삭제 여부를 확인할 수 없습니다');
     expect(localStorage.getItem(e2eeKeyName(USER_ID))).toBe('AAA111');
     expect(signOut).not.toHaveBeenCalled();
   });

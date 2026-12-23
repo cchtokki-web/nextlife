@@ -21,9 +21,10 @@ const updateUserMock = vi.mocked(prisma.user.update);
 const sendEmailMock = vi.mocked(sendSecurityKeyEmail);
 const rateLimitMock = vi.mocked(isRateLimited);
 
-function request(body: unknown) {
+function request(body: unknown, expected: string | null = 'user-1') {
   return new Request('http://localhost/api/user/send-backup-key', {
     method: 'POST',
+    headers: expected === null ? {} : { 'X-Expected-User-Id': expected },
     body: JSON.stringify(body),
   });
 }
@@ -36,6 +37,15 @@ describe('POST /api/user/send-backup-key', () => {
     findUserMock.mockResolvedValue({ email: 'user@example.com' } as never);
     updateUserMock.mockResolvedValue({} as never);
     sendEmailMock.mockResolvedValue({} as never);
+  });
+
+  test.each([[null, 428], ['user-2', 409]] as const)('rejects expected identity %s without access or side effects', async (expected, status) => {
+    const response = await POST(request({ key: 'ABC234' }, expected));
+    expect(response.status).toBe(status);
+    expect(rateLimitMock).not.toHaveBeenCalled();
+    expect(findUserMock).not.toHaveBeenCalled();
+    expect(updateUserMock).not.toHaveBeenCalled();
+    expect(sendEmailMock).not.toHaveBeenCalled();
   });
 
   test('세션이 없으면 401을 반환한다', async () => {

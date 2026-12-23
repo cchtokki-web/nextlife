@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { getAppSession } from '@/core/utils/getAppSession';
 import { prisma } from '@/infrastructure/db/prisma';
 import { isRateLimited } from '@/core/utils/rateLimiter';
+import { expectedIdentityError } from '@/core/utils/expectedIdentity';
 
 /** 클라이언트가 사용자에게 입력받아 그대로 보내는 확인 문구. */
 const WITHDRAW_CONFIRM_PHRASE = '탈퇴';
@@ -13,6 +14,8 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
     const userId = session.user.id;
+    const identityError = expectedIdentityError(req, userId);
+    if (identityError) return identityError;
 
     // 되돌릴 수 없는 작업이므로 어떤 부수효과보다 먼저 건다.
     //

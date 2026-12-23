@@ -8,6 +8,10 @@
 /** 시뮬레이터 전체 입력값(SimulationParams). 사용자별 네임스페이스가 아니다. */
 export const SIMULATOR_PARAMS_KEY = 'nextlife_simulator_params';
 
+/** Account-owned handoff; the shared key remains exclusively for anonymous use. */
+export const accountSimulatorParamsKey = (userId: string) => `${SIMULATOR_PARAMS_KEY}:user:${encodeURIComponent(userId)}`;
+export const accountSimpleInputKey = (userId: string) => `${SIMPLE_SIMULATOR_INPUT_KEY}:user:${encodeURIComponent(userId)}`;
+
 /** 랜딩 간이 시뮬레이터 입력값. */
 export const SIMPLE_SIMULATOR_INPUT_KEY = 'nextlife_simple_simulator_input';
 

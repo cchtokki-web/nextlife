@@ -32,9 +32,10 @@ const mockedUpsert = vi.mocked(prisma.user.upsert);
 const mockedUpdateMany = vi.mocked(prisma.user.updateMany);
 const mockedIsDevMode = vi.mocked(isDevMode);
 
-function makeRequest() {
+function makeRequest(userId = 'user-id') {
   return new Request('http://localhost/api/user/data', {
     method: 'PUT',
+    headers: { 'X-Expected-User-Id': userId },
     body: JSON.stringify({ userProfile: { currentAge: 40 } }),
   });
 }
@@ -61,9 +62,9 @@ describe('탈퇴 후 재가입 계정의 데이터 격리', () => {
     ) as never);
     mockedUpdateMany.mockImplementation((async (args: { where: { id?: string } }) =>
       ({ count: args.where.id === 'old-id' ? 0 : 1 })) as never);
-    const read = await GET(new Request('http://localhost/api/user/data'));
+    const read = await GET(new Request('http://localhost/api/user/data', { headers: { 'X-Expected-User-Id': 'old-id' } }));
     expect(await read.json()).not.toEqual({ data: { private: true } });
-    expect((await PUT(makeRequest())).status).toBe(401);
+    expect((await PUT(makeRequest('old-id'))).status).toBe(401);
   });
 });
 
@@ -93,7 +94,7 @@ describe('PUT /api/user/data — 삭제된 사용자 부활 차단', () => {
   test('개발 모드에서는 upsert로 행을 만든다', async () => {
     mockedIsDevMode.mockReturnValue(true);
 
-    const res = await PUT(makeRequest());
+    const res = await PUT(makeRequest('dev-user-id'));
 
     expect(res.status).toBe(200);
     expect(mockedUpsert).toHaveBeenCalled();

@@ -33,7 +33,17 @@ function renderRestore(overrides: Partial<React.ComponentProps<typeof E2eeKeyMan
 }
 
 describe('E2eeKeyManager — 복구 실패와 탈출구', () => {
-  // 탈출구가 있다는 사실은 처음부터 보이되, 데이터를 지우는 동작이므로 5회 실패 전에는 눌리지 않는다.
+  test('초기화 중단을 알리고 복구는 계속 사용할 수 있다', async () => {
+    const handleRestoreKey = vi.fn(async () => true);
+    const { onResetScenarios } = renderRestore({ handleRestoreKey, restoreUnverifiable: true });
+    expect(screen.getByText(/시나리오 초기화 및 새 보안키 발급은.*일시적으로 이용할 수 없습니다/)).toBeInTheDocument();
+    expect(resetButton()).toBeDisabled();
+    fireEvent.click(resetButton());
+    expect(onResetScenarios).not.toHaveBeenCalled();
+    await enterKey('RIGHT1');
+    expect(handleRestoreKey).toHaveBeenCalledWith('RIGHT1');
+  });
+  // 초기화는 실패 횟수와 관계없이 일시 중단된다.
   test('5회 실패하기 전에는 초기화 버튼이 비활성이다', async () => {
     renderRestore();
     expect(resetButton()).toBeDisabled();
@@ -48,7 +58,7 @@ describe('E2eeKeyManager — 복구 실패와 탈출구', () => {
     expect(resetButton()).toBeDisabled();
 
     await failTimes(1);
-    expect(resetButton()).toBeEnabled();
+    expect(resetButton()).toBeDisabled();
   });
 
   // 예전에는 잠금이 걸릴 때 실패 카운터를 0으로 되돌렸다. 초기화 버튼이 같은 카운터를 읽는
@@ -60,8 +70,8 @@ describe('E2eeKeyManager — 복구 실패와 탈출구', () => {
     // 입력은 잠긴다.
     expect(screen.getByLabelText('보안키 1번째 자리')).toBeDisabled();
     expect(screen.getByText(/초 후 다시 시도해 주세요/)).toBeInTheDocument();
-    // 하지만 탈출구는 막지 않는다. 막으면 키를 모르는 사용자가 할 수 있는 일이 없다.
-    expect(resetButton()).toBeEnabled();
+    // 잠금 중에도 초기화는 중단된 상태다.
+    expect(resetButton()).toBeDisabled();
   });
 
   test('복구에 성공하면 실패 횟수를 되돌린다', async () => {
@@ -82,24 +92,6 @@ describe('E2eeKeyManager — 복구 실패와 탈출구', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('암호화된 데이터를 찾지 못해');
   });
 
-  // 되돌릴 수 없는 삭제라 한 번의 오클릭으로 실행되면 안 된다.
-  test('초기화는 두 단계 확인을 거친다', async () => {
-    const { onResetScenarios } = renderRestore();
-    await failTimes(5);
-
-    fireEvent.click(resetButton());
-    expect(screen.getByText(/되돌릴 수 없습니다/)).toBeInTheDocument();
-    expect(onResetScenarios).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByRole('button', { name: '취소' }));
-    expect(onResetScenarios).not.toHaveBeenCalled();
-
-    fireEvent.click(resetButton());
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: '삭제하고 새 키 받기' }));
-    });
-    expect(onResetScenarios).toHaveBeenCalledTimes(1);
-  });
 });
 
 describe('E2eeKeyManager — 보안키 발급 안내', () => {

@@ -54,18 +54,12 @@ export const E2eeKeyManager: React.FC<E2eeKeyManagerProps> = ({
   handleRestoreKey,
   restoreError,
   onResetScenarios,
-  restoreUnverifiable = false,
 }) => {
   const [pinInputs, setPinInputs] = useState<string[]>(['', '', '', '', '', '']);
   const [isRestoring, setIsRestoring] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
 
   // 복구 실패 시도 제한.
-  //
-  // 카운터는 단조 증가한다. 예전에는 잠금이 걸릴 때 0으로 되돌렸는데, 초기화 버튼이 같은
-  // 카운터를 읽는 지금 그렇게 하면 3·4회에 열렸던 탈출구가 5회에 다시 닫힌다 — 가장 필요한
-  // 순간에 사라지는 셈이다.
-  const RESET_UNLOCK_ATTEMPTS = 5;   // 초기화 버튼이 열리는 실패 횟수
   const MAX_RESTORE_ATTEMPTS = 5;    // 이 횟수마다 잠금
   const RESTORE_LOCKOUT_MS = 30000;
   const [failedRestoreAttempts, setFailedRestoreAttempts] = useState(0);
@@ -87,10 +81,6 @@ export const E2eeKeyManager: React.FC<E2eeKeyManagerProps> = ({
   }, [restoreLockedUntil]);
 
   const isRestoreLocked = restoreLockedUntil !== null && restoreLockRemaining > 0;
-  // 검증할 암호문이 없는 계정에서는 실패 횟수를 채울 이유가 없다. 맞는 키를 세 번 넣어
-  // "틀렸다"는 거짓말을 세 번 듣고서야 탈출구가 열리는 것을 막는다.
-  const canReset = restoreUnverifiable || failedRestoreAttempts >= RESET_UNLOCK_ATTEMPTS;
-
   // 첫 칸으로 포커스를 옮긴다. 지연을 두는 이유는 모달이나 비워진 입력이 실제로 그려진
   // 뒤라야 getElementById가 그것을 찾기 때문이다.
   //
@@ -151,9 +141,7 @@ export const E2eeKeyManager: React.FC<E2eeKeyManagerProps> = ({
     }
 
     setLocalError(
-      nextAttempts < RESET_UNLOCK_ATTEMPTS
-        ? `보안키가 올바르지 않습니다. (${nextAttempts}/${RESET_UNLOCK_ATTEMPTS}) ${RESET_UNLOCK_ATTEMPTS}회 실패하면 데이터를 초기화하고 새 보안키를 받을 수 있습니다.`
-        : '보안키가 올바르지 않습니다. 아래에서 데이터를 초기화하고 새 보안키를 받을 수 있습니다.'
+      `보안키가 올바르지 않습니다. (${nextAttempts}/${MAX_RESTORE_ATTEMPTS})`
     );
     focusFirstPinInput(50);
   };
@@ -310,7 +298,7 @@ export const E2eeKeyManager: React.FC<E2eeKeyManagerProps> = ({
           )}
 
           {onResetScenarios && (
-            <ResetScenariosControl canReset={canReset} onResetScenarios={onResetScenarios} />
+            <ResetScenariosControl canReset={false} onResetScenarios={onResetScenarios} />
           )}
         </form>
       </ModalShell>
@@ -351,7 +339,7 @@ const ResetScenariosControl: React.FC<{
         </button>
         {!canReset && (
           <p style={{ fontSize: '0.7rem', color: 'var(--foreground-muted, #94a3b8)', margin: '6px 0 0 0', textAlign: 'center' }}>
-            보안키를 5회 잘못 입력하면 사용할 수 있습니다.
+            시나리오 초기화 및 새 보안키 발급은 데이터 보호를 위해 일시적으로 이용할 수 없습니다. 기존 보안키로 복구해 주세요.
           </p>
         )}
       </div>

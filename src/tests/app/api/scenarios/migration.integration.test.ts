@@ -15,7 +15,7 @@ const dir = mkdtempSync(resolve(tmpdir(), 'scenario-cas-'));
 const url = `file:${resolve(dir, 'test.db')}`;
 const cipher = (value: string) => ({ isEncrypted: true, ciphertext: value, iv: 'iv' });
 function put(id: string, body: object) {
-  return PUT(new Request('http://localhost/api/scenarios/' + id, { method: 'PUT', body: JSON.stringify(body) }), { params: Promise.resolve({ id }) });
+  return PUT(new Request('http://localhost/api/scenarios/' + id, { method: 'PUT', headers: { 'X-Expected-User-Id': shared.userId }, body: JSON.stringify(body) }), { params: Promise.resolve({ id }) });
 }
 beforeAll(async () => {
   execFileSync(process.execPath, [resolve('node_modules/prisma/build/index.js'), 'db', 'push', '--skip-generate'], { env: { ...process.env, DATABASE_URL: url }, stdio: 'pipe' });
@@ -46,7 +46,7 @@ describe('legacy migration against SQLite', () => {
   test('stale migration cannot overwrite another device save', async () => {
     const original = '{ "legacy": true }';
     const scenario = await shared.prisma.scenario.create({ data: { userId: 'owner', name: 'x', isDefault: true, data: original } });
-    const loaded = await (await GET(new Request('http://localhost/api/scenarios'))).json();
+    const loaded = await (await GET(new Request('http://localhost/api/scenarios', { headers: { 'X-Expected-User-Id': shared.userId } }))).json();
     const expectedData = loaded.data[0].migrationExpectedData;
     expect(expectedData).toBe(original);
     expect((await put(scenario.id, { data: cipher('newer') })).status).toBe(200);

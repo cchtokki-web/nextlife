@@ -1,6 +1,8 @@
 import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
 import { clearLocalAccountData } from '@/infrastructure/storage/clearLocalAccountData';
 import {
+  accountSimulatorParamsKey,
+  accountSimpleInputKey,
   SIMPLE_SIMULATOR_INPUT_KEY,
   SIMPLE_SIMULATOR_HAS_RUN_KEY,
   THEME_KEY,
@@ -30,6 +32,17 @@ afterEach(() => {
 });
 
 describe('clearLocalAccountData', () => {
+  test('removes only the withdrawn account handoffs', () => {
+    for (const id of [USER, OTHER]) {
+      localStorage.setItem(accountSimulatorParamsKey(id), id);
+      localStorage.setItem(accountSimpleInputKey(id), id);
+    }
+    clearLocalAccountData(USER);
+    expect(localStorage.getItem(accountSimulatorParamsKey(USER))).toBeNull();
+    expect(localStorage.getItem(accountSimpleInputKey(USER))).toBeNull();
+    expect(localStorage.getItem(accountSimulatorParamsKey(OTHER))).toBe(OTHER);
+    expect(localStorage.getItem(accountSimpleInputKey(OTHER))).toBe(OTHER);
+  });
   // 보안키는 사용자별로 네임스페이스된다. 접두사로 쓸어 담으면 같은 브라우저를 쓰는
   // 다른 계정의 키까지 가져가고, 그 계정은 자기 데이터를 영영 열지 못한다.
   test('그 사용자의 계정별 브라우저 데이터만 지우고 다른 사용자의 것은 남긴다', () => {
@@ -62,9 +75,7 @@ describe('clearLocalAccountData', () => {
     expect(sessionStorage.getItem(ANALYTICS_SESSION_KEY)).toBe('sess-abc');
   });
 
-  // 리터럴이 아니라 실제 writer(saveParams)를 거친다. 키 이름이 바뀌면 이 테스트가 깨져
-  // 정리 목록이 조용히 낡는 것을 막는다.
-  test('saveParams로 저장한 시뮬레이터 입력을 지운다', () => {
+  test('preserves anonymous simulator input saved by saveParams', () => {
     saveParams({
       ...initialParams,
       userProfile: { ...initialParams.userProfile, currentAge: 41 },
@@ -73,38 +84,33 @@ describe('clearLocalAccountData', () => {
 
     clearLocalAccountData(USER);
 
-    // loadParams는 저장된 값이 없으면 기본값으로 폴백한다. 41이 사라졌다는 것이 곧
-    // 저장소에서 지워졌다는 뜻이다.
-    expect(loadParams()?.userProfile.currentAge).toBe(initialParams.userProfile.currentAge);
+    expect(loadParams()?.userProfile.currentAge).toBe(41);
   });
 
-  test('랜딩 간이 시뮬레이터의 입력값도 지운다', () => {
+  test('preserves anonymous simple simulator input', () => {
     localStorage.setItem(SIMPLE_SIMULATOR_INPUT_KEY, '{"currentAge":45}');
 
     clearLocalAccountData(USER);
 
-    expect(localStorage.getItem(SIMPLE_SIMULATOR_INPUT_KEY)).toBeNull();
+    expect(localStorage.getItem(SIMPLE_SIMULATOR_INPUT_KEY)).toBe('{"currentAge":45}');
   });
 
-  // 입력값만 지우고 이 표시를 남기면, 탈퇴 후 비로그인 상태로 돌아온 브라우저가 기본값 위에
-  // "분석했던 계획"을 복원한 것처럼 보인다.
-  test('비로그인 세션의 분석 표시도 지운다', () => {
+  test('preserves anonymous analysis markers', () => {
     localStorage.setItem(LOCAL_ANALYZED_AT_KEY, '2026-08-01T00:00:00.000Z');
     localStorage.setItem(LOCAL_ANALYZED_PARAMS_HASH_KEY, 'deadbeef');
 
     clearLocalAccountData(USER);
 
-    expect(localStorage.getItem(LOCAL_ANALYZED_AT_KEY)).toBeNull();
-    expect(localStorage.getItem(LOCAL_ANALYZED_PARAMS_HASH_KEY)).toBeNull();
+    expect(localStorage.getItem(LOCAL_ANALYZED_AT_KEY)).toBe('2026-08-01T00:00:00.000Z');
+    expect(localStorage.getItem(LOCAL_ANALYZED_PARAMS_HASH_KEY)).toBe('deadbeef');
   });
 
-  // 나머지 키가 전부 localStorage라 가장 빠뜨리기 쉬운 항목이다.
-  test('간이 시뮬레이터의 sessionStorage 실행 표시도 지운다', () => {
+  test('preserves the anonymous session run marker', () => {
     sessionStorage.setItem(SIMPLE_SIMULATOR_HAS_RUN_KEY, 'true');
 
     clearLocalAccountData(USER);
 
-    expect(sessionStorage.getItem(SIMPLE_SIMULATOR_HAS_RUN_KEY)).toBeNull();
+    expect(sessionStorage.getItem(SIMPLE_SIMULATOR_HAS_RUN_KEY)).toBe('true');
   });
 
   // 하나의 try로 묶으면 첫 예외에서 나머지가 통째로 건너뛰어진다. 하필 그 나머지가
@@ -126,7 +132,7 @@ describe('clearLocalAccountData', () => {
 
     // 던진 키 뒤에 오는 것들이 살아남아야 한다.
     expect(localStorage.getItem(e2eeBackedUpKeyName(USER))).toBeNull();
-    expect(spy).toHaveBeenCalledWith(SIMPLE_SIMULATOR_HAS_RUN_KEY);
+    expect(spy).toHaveBeenCalledWith(accountSimpleInputKey(USER));
     expect(consoleError).toHaveBeenCalled();
   });
 });

@@ -34,6 +34,7 @@ const mockedUpdateMany = vi.mocked(prisma.user.updateMany);
 function put(body: unknown) {
   return PUT(new Request('http://localhost/api/user/active-scenario', {
     method: 'PUT',
+    headers: { 'X-Expected-User-Id': USER_ID },
     body: JSON.stringify(body),
   }));
 }

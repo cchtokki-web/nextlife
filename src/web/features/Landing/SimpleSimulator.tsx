@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useLayoutEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   SimpleSimulationAdapter,
@@ -22,6 +22,8 @@ import {
   SIMPLE_SIMULATOR_INPUT_KEY,
   SIMPLE_SIMULATOR_HAS_RUN_KEY,
   e2eeKeyName,
+  accountSimulatorParamsKey,
+  accountSimpleInputKey,
 } from '../../../infrastructure/storage/storageKeys';
 import { isDevMode } from '../../../core/utils/isDevMode';
 
@@ -124,9 +126,9 @@ function EokWonInput({
   );
 }
 
-function readSavedInput(): Partial<SimpleSimulationInput> | null {
+function readSavedInput(key: string): Partial<SimpleSimulationInput> | null {
   try {
-    const saved = localStorage.getItem(SIMPLE_SIMULATOR_INPUT_KEY);
+    const saved = localStorage.getItem(key);
     return saved ? (JSON.parse(saved) as Partial<SimpleSimulationInput>) : null;
   } catch (err) {
     console.error('Failed to parse saved input', err);
@@ -139,6 +141,18 @@ function readHasRun(): boolean {
 }
 
 export function SimpleSimulator() {
+  const session = useSession();
+  const owner = session.status === 'unauthenticated' ? 'anonymous' : session.status === 'authenticated' && session.data?.user?.id ? `user:${session.data.user.id}` : 'unavailable';
+  return <SimpleSimulatorForOwner key={owner} session={session} />;
+}
+
+function SimpleSimulatorForOwner({ session: auth }: { session: ReturnType<typeof useSession> }) {
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const isCurrent = () => mounted.current;
   const [input, setInput] = useState<SimpleSimulationInput>({
     currentAge: 45,
     retirementAge: 62,
@@ -150,7 +164,10 @@ export function SimpleSimulator() {
   });
 
   const [hasRun, setHasRun] = useState(false);
-  const { data: session, status } = useSession();
+  const { data: session, status } = auth;
+  const userId = status === 'authenticated' ? session?.user?.id : undefined;
+  const identityReady = status === 'unauthenticated' || (status === 'authenticated' && Boolean(userId));
+  const inputKey = userId ? accountSimpleInputKey(userId) : SIMPLE_SIMULATOR_INPUT_KEY;
   const [isRuntimeDevMode, setIsRuntimeDevMode] = useState(isDevMode());
   const isSignedInUser = isRuntimeDevMode || Boolean(session?.user?.id);
   const router = useRouter();
@@ -190,16 +207,16 @@ export function SimpleSimulator() {
   // 그래서 하이드레이션이 끝난 뒤 딱 한 번 조정한다. 이펙트 대신 렌더 중에 하는 이유는 위와 같다.
   const hydrated = useIsHydrated();
   const [restored, setRestored] = useState(false);
-  if (hydrated && !restored) {
+  if (hydrated && identityReady && !restored) {
     setRestored(true);
-    const saved = readSavedInput();
+    const saved = readSavedInput(inputKey);
     if (saved) setInput(prev => ({ ...prev, ...saved }));
     if (readHasRun()) setHasRun(true);
   }
 
   useEffect(() => {
-    localStorage.setItem(SIMPLE_SIMULATOR_INPUT_KEY, JSON.stringify(input));
-  }, [input]);
+    if (identityReady && restored) localStorage.setItem(inputKey, JSON.stringify(input));
+  }, [input, inputKey, identityReady, restored]);
 
   const engine = useMemo(() => new LegacySimulationEngine(), []);
 
@@ -499,7 +516,8 @@ export function SimpleSimulator() {
                         taxSettings: adapted.taxSettings,
                       };
                       
-                      localStorage.setItem(SIMULATOR_PARAMS_KEY, JSON.stringify(finalParams));
+                      if (!identityReady || !isCurrent()) return;
+                      localStorage.setItem(userId ? accountSimulatorParamsKey(userId) : SIMULATOR_PARAMS_KEY, JSON.stringify(finalParams));
                       
                       // 로그인 사용자의 기본 시나리오에 이 입력을 반영한다.
                       //
@@ -511,27 +529,33 @@ export function SimpleSimulator() {
                       // 키가 없으면(다른 기기에서 발급받았거나 아직 발급 전) 서버 동기화를
                       // 건너뛴다. 입력은 위 localStorage에 남아 있고, /simulator가 키를 받거나
                       // 복구한 뒤 기본 시나리오를 만들 때 그 값을 쓴다.
-                      const userId = session?.user?.id;
                       const e2eeKey = userId ? localStorage.getItem(e2eeKeyName(userId)) : null;
                       if (userId && e2eeKey) {
                         try {
-                          const res = await fetch('/api/scenarios');
+                          const res = await fetch('/api/scenarios', { headers: { 'X-Expected-User-Id': userId } });
+                          if (!res.ok) throw new Error(`Scenario read failed: ${res.status}`);
                           if (res.ok) {
                             const { data }: { data?: Array<{ id: string; isDefault?: boolean }> } = await res.json();
+                            if (!isCurrent()) return;
                             const defaultScenario = data?.find((s) => s.isDefault) || (data && data.length > 0 ? data[0] : null);
                             if (defaultScenario) {
-                              await fetch(`/api/scenarios/${defaultScenario.id}`, {
+                              const encrypted = await encryptData(finalParams, e2eeKey, userId);
+                              if (!isCurrent()) return;
+                              const saved = await fetch(`/api/scenarios/${defaultScenario.id}`, {
                                 method: 'PUT',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ data: await encryptData(finalParams, e2eeKey, userId) })
+                                headers: { 'Content-Type': 'application/json', 'X-Expected-User-Id': userId },
+                                body: JSON.stringify({ data: encrypted })
                               });
+                              if (!saved.ok) throw new Error(`Scenario save failed: ${saved.status}`);
                             }
                           }
                         } catch (err) {
                           console.error('Failed to sync scenario', err);
+                          if (isCurrent()) window.alert('저장에 실패했습니다. 입력은 이 브라우저에 남아 있습니다. 다시 시도해 주세요.');
+                          return;
                         }
                       }
-                      router.push('/simulator');
+                      if (isCurrent()) router.push('/simulator');
                     }}
                     style={{ display: 'inline-flex', alignItems: 'center', gap: '0.6rem', backgroundColor: '#10B981', color: '#ffffff', padding: '1rem 2.5rem', borderRadius: '14px', fontWeight: 700, fontSize: '1.2rem', textDecoration: 'none', transition: 'all 0.2s', boxShadow: '0 6px 16px rgba(16, 185, 129, 0.3)', cursor: 'pointer', border: 'none' }}
                   >
