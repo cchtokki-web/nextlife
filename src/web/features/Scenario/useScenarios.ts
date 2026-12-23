@@ -8,7 +8,6 @@ import {
   normalizeSimulationParamsWithIssues,
   reportNormalizationIssues,
 } from '../../../infrastructure/storage/normalizeSimulationParams';
-import { describeIssue, financialIssues } from '../../../infrastructure/storage/normalizationIssues';
 import { activeScenarioKeyName, e2eeKeyName, e2eeBackedUpKeyName, LOCAL_ANALYZED_AT_KEY, LOCAL_ANALYZED_PARAMS_HASH_KEY } from '../../../infrastructure/storage/storageKeys';
 import { scenarioAnalysisHash } from '../../../core/utils/scenarioAnalysisHash';
 import { encryptData, decryptData, isEncryptedPayload, generateBackupKey } from '../../../core/utils/crypto';
@@ -1348,121 +1347,11 @@ export function useScenarios() {
           });
       return result;
     },
-    // 복구를 요구받으면서도 대조할 암호문이 없는 상태인지. true면 모달이 초기화 버튼을
-    // 처음부터 연다 — 그 상태에서는 맞는 키를 넣어도 검증이 불가능하기 때문이다.
+    // 복구를 요구받으면서도 대조할 암호문이 없는 상태인지.
     restoreUnverifiable,
-    // 보안키를 잊은 사용자의 마지막 탈출구: 열 수 없는 데이터를 버리고 새 키를 발급받는다.
-    //
-    // "열 수 없는"이 중요하다. 예전에는 기본 시나리오를 무조건 initialParams로 덮었는데, 서버
-    // 행이 평문이라 멀쩡히 읽히던 계정에서도 그랬다. 그 계정이 이 경로에 오는 이유는 바로
-    // 검증할 암호문이 없어 맞는 키가 거부됐기 때문이므로, 탈출구가 곧 데이터 파괴였다.
-    // 이제 암호문 행만 버리고 평문 행은 새 키로 암호화해 살린다.
-    //
-    // 상태의 scenarios가 아니라 서버를 다시 읽는다. 잠긴 계정을 키 없이 연 경로는 평문 행까지
-    // 자리표시자(initialParams)로 덮어 두었으므로, 상태에는 살릴 원본이 남아 있지 않다.
-    //
-    // page.tsx에 있던 handleResetAllScenarios를 옮겨 왔다. 초기화 후 이메일 전송이 실패하면
-    // 최초 발급과 똑같은 모달(키 노출 + 재시도)을 띄워야 하는데, 그 상태가 이 훅에 있어
-    // 바깥에서는 건드릴 수 없었기 때문이다.
+    // 원자적인 초기화가 가능해질 때까지 직접 호출도 차단한다.
     handleResetAndReissueKey: async () => {
-      const userId = session?.user?.id;
-      if (!userId) return;
-      const newKey = generateBackupKey();
-      if (!newKey) {
-        alert('보안키를 생성하지 못했습니다. 페이지를 새로고침해 주세요.');
-        return;
-      }
-
-      let serverRows: Array<{ id: string; isDefault: boolean; data: unknown }>;
-      try {
-        const res = await fetch('/api/scenarios');
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const { data } = await res.json();
-        serverRows = Array.isArray(data) ? data : [];
-      } catch (err) {
-        // 서버 상태를 모르는 채 진행하면 무엇을 살리고 무엇을 버릴지 판단할 수 없다.
-        // 새 키를 기록하기 전에 멈춘다 — 여기서 멈추면 옛 상태 그대로다.
-        console.error('Failed to read scenarios before reset:', err);
-        alert('시나리오를 불러오지 못해 초기화를 진행할 수 없습니다. 잠시 후 다시 시도해 주세요.');
-        return;
-      }
-
-      // 재암호화 PUT보다 먼저 기록한다. 중간에 실패하면 아무도 모르는 키로 암호화된 데이터가
-      // 서버에 남는다.
-      localStorage.setItem(e2eeKeyName(userId), newKey);
-      localStorage.setItem(e2eeBackedUpKeyName(userId), 'false');
-      setIsBackupKeyBackedUp(false);
-
-      try {
-        const defaultRow = serverRows.find(s => s.isDefault) || serverRows[0];
-        for (const s of serverRows) {
-          // 평문 행은 읽히므로 버릴 이유가 없다. 새 키로 잠가서 그대로 살린다.
-          const survives = !isEncryptedPayload(s.data);
-          if (!survives && s.id !== defaultRow?.id) {
-            await fetch(`/api/scenarios/${s.id}`, { method: 'DELETE' });
-            continue;
-          }
-          // **여기서만 정제 결과가 저장 데이터를 «덮는다».** 다른 호출부는 읽기 시점의
-          // 교정이라 원본이 서버에 남지만, 이 PUT은 정제된 값을 새 키로 잠가 되쓰므로
-          // 정제 전 바이트가 사라진다. 통화를 읽지 못해 USD가 KRW로 바뀐 계좌가 있다면
-          // 그 오독이 영구화된다.
-          //
-          // 그래서 계산에 닿는 값이 바뀐 행은 정제 «전» 값으로 잠근다. 새 키로 열리게
-          // 한다는 이 함수의 목적은 그대로 달성되고, 교정은 다음 로드 때 읽기 시점에
-          // 다시 일어난다 — 원본을 지우지 않고서도 같은 화면을 얻는다.
-          let payload: unknown = initialParams;
-          if (survives) {
-            const { params, issues } = normalizeSimulationParamsWithIssues(s.data);
-            const risky = financialIssues(issues);
-            if (risky.length > 0) {
-              console.error(
-                `[정제] 시나리오 ${s.id}: 계산에 쓰이는 값 ${risky.length}건이 정제로 달라져 `
-                + '원본을 그대로 재암호화합니다',
-                risky.map(describeIssue),
-              );
-              payload = s.data;
-            } else {
-              payload = params;
-            }
-          }
-          const encrypted = await encryptData(payload, newKey, userId);
-          const res = await fetch(`/api/scenarios/${s.id}`, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ data: encrypted }),
-          });
-          // 여기서 조용히 넘어가면 옛 키로 암호화된 행이 남는데 새 키는 이미 기록돼 있다
-          // — 아무도 못 여는 계정이 된다.
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        }
-      } catch (err) {
-        console.error('Failed to reset scenarios:', err);
-        alert('초기화 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.');
-        return;
-      }
-
-      // 옛 키 기준의 "손상됨" 판정은 새 키에서 무의미하다. 남겨 두면 정당한 복구 요구를 막는다.
-      corruptedScenarioIdsRef.current.clear();
-      // 재적재 후 이 사용자에게 또 발급이 나가지 않도록 래치를 채운다.
-      keyIssuedForUserRef.current = userId;
-      setNeedsKeyRestore(false);
-      setRestoreUnverifiable(false);
-      setRestoreError(null);
-
-      setKeyIssuance({ status: 'sending', key: newKey });
-      const result = await postBackupKey(newKey);
-      setKeyIssuance(result.success
-        ? { status: 'sent', key: newKey }
-        : {
-            status: 'failed',
-            key: newKey,
-            error: result.error,
-          });
-
-      // window.location.reload() 대신 handleRestoreKey와 같은 재적재 경로를 쓴다.
-      // 전체 리로드는 방금 세팅한 발급 모달까지 날려 버린다.
-      setLocalKey(newKey);
-      setLoadedRequestKey(null);
+      alert('시나리오 초기화 및 새 보안키 발급은 데이터 보호를 위해 일시적으로 이용할 수 없습니다. 기존 보안키로 복구해 주세요.');
     },
   };
 }

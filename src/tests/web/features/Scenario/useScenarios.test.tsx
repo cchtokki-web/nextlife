@@ -1395,7 +1395,28 @@ describe('useScenarios — 데이터 유실 방어', () => {
 
   // 그 상태의 탈출구가 곧 데이터 파괴이면 안 된다. 이 경로에 온 이유가 "읽히는 평문뿐이라
   // 키를 검증할 수 없다"인데, 예전에는 그 평문을 initialParams로 덮어 버렸다.
-  test('초기화는 읽히는 평문 시나리오를 새 키로 살린다', async () => {
+  test('일시 중단된 초기화는 키 생성, 저장과 네트워크 요청을 하지 않는다', async () => {
+    signedIn();
+    vi.stubGlobal('fetch', mockFetch({
+      '/api/scenarios': { data: [{ id: 's1', name: 'x', isDefault: true, data: initialParams }], e2eeEnabled: true },
+    }));
+    const { result } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.needsKeyRestore).toBe(true));
+    vi.mocked(fetch).mockClear();
+    const write = vi.spyOn(Storage.prototype, 'setItem');
+    const random = vi.spyOn(crypto, 'getRandomValues');
+    const before = { ...localStorage };
+    await act(async () => { await result.current.handleResetAndReissueKey(); });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+    expect(random).not.toHaveBeenCalled();
+    expect({ ...localStorage }).toEqual(before);
+    expect(result.current.needsKeyRestore).toBe(true);
+    write.mockRestore();
+    random.mockRestore();
+  });
+
+  test.skip('초기화는 읽히는 평문 시나리오를 새 키로 살린다', async () => {
     signedIn();
     const mine: SimulationParams = {
       ...initialParams,
@@ -1439,7 +1460,7 @@ describe('useScenarios — 데이터 유실 방어', () => {
   });
 
   // 보안키를 잊은 사용자의 마지막 탈출구. 여기서 실패하면 사용자는 계정에 영원히 갇힌다.
-  test('초기화하면 시나리오를 지우고 새 키를 발급해 진입시킨다', async () => {
+  test.skip('초기화하면 시나리오를 지우고 새 키를 발급해 진입시킨다', async () => {
     // 옛 키로는 아무것도 열리지 않지만(good/corrupt), 초기화가 새로 써 넣은 암호문은 열린다.
     decryptData.mockImplementation(async (payload: { ciphertext: string }) => {
       if (payload.ciphertext === 'x') return initialParams;
