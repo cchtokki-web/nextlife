@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getAppSession } from '@/core/utils/getAppSession';
+import { expectedIdentityError } from '@/core/utils/expectedIdentity';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/infrastructure/db/prisma';
 import { markE2eeEnabled } from '@/infrastructure/db/e2ee';
@@ -17,6 +18,8 @@ export async function PUT(
     if (!session || !session.user || !session.user.id) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
+    const identityError = expectedIdentityError(req, session.user.id);
+    if (identityError) return identityError;
 
     const user = await prisma.user.findUnique({
       where: { id: session.user.id },
@@ -149,6 +152,8 @@ export async function DELETE(
     if (!session || !session.user || !session.user.id) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
+    const identityError = expectedIdentityError(req, session.user.id);
+    if (identityError) return identityError;
 
     const user = await prisma.user.findUnique({
       where: { id: session.user.id },

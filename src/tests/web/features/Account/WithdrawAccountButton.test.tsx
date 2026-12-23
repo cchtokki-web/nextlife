@@ -28,6 +28,17 @@ async function openAndArm() {
 }
 
 describe('WithdrawAccountButton — 확인 절차', () => {
+  test('confirmation uses the callback captured when the dialog opened', async () => {
+    const a = vi.fn(async () => ({ ok: false as const, message: 'changed' }));
+    const b = vi.fn(async () => ({ ok: true as const }));
+    const { rerender } = render(<WithdrawAccountButton onWithdraw={a} />);
+    fireEvent.click(openButton());
+    rerender(<WithdrawAccountButton onWithdraw={b} />);
+    await type('탈퇴');
+    await act(async () => { fireEvent.click(confirmButton()); });
+    expect(a).toHaveBeenCalledTimes(1);
+    expect(b).not.toHaveBeenCalled();
+  });
   // 헤더에서 로그아웃 바로 옆이라 오클릭 위험이 있다. 버튼 자체는 아무것도 지우면 안 된다.
   test('헤더 버튼은 아무것도 지우지 않고 확인 모달만 연다', () => {
     const { onWithdraw } = renderWithdraw();

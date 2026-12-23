@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { Prisma } from '@prisma/client';
 import { getAppSession } from '@/core/utils/getAppSession';
+import { expectedIdentityError } from '@/core/utils/expectedIdentity';
 import { prisma } from '@/infrastructure/db/prisma';
 import { MAX_COMPARE_SCENARIO_COUNT } from '@/core/utils/compareScenarios';
 
@@ -22,6 +23,8 @@ export async function PUT(req: Request) {
     if (!session?.user?.id) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
+    const identityError = expectedIdentityError(req, session.user.id);
+    if (identityError) return identityError;
 
     const userId = session.user.id;
     const body = await req.json();

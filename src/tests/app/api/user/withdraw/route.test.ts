@@ -30,9 +30,10 @@ const deleteTokenMock = vi.mocked(prisma.verificationToken.deleteMany);
 const transactionMock = vi.mocked(prisma.$transaction);
 const rateLimitMock = vi.mocked(isRateLimited);
 
-function request(body: unknown = { confirm: '탈퇴' }) {
+function request(body: unknown = { confirm: '탈퇴' }, expected: string | null = USER_ID) {
   return new Request('http://localhost/api/user/withdraw', {
     method: 'POST',
+    headers: expected === null ? {} : { 'X-Expected-User-Id': expected },
     body: JSON.stringify(body),
   });
 }
@@ -53,10 +54,30 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe('POST /api/user/withdraw', () => {
+  test('rejects a stale account confirmation before any database access', async () => {
+    sessionMock.mockResolvedValue(session('user-B'));
+    expect((await POST(request({ confirm: '탈퇴' }, USER_ID))).status).toBe(409);
+    expect(findUserMock).not.toHaveBeenCalled();
+    expect(transactionMock).not.toHaveBeenCalled();
+    expect(deleteUserMock).not.toHaveBeenCalled();
+    expect(deleteTokenMock).not.toHaveBeenCalled();
+  });
+
+  test('requires an expected identity', async () => {
+    expect((await POST(request({ confirm: '탈퇴' }, null))).status).toBe(428);
+    expect(findUserMock).not.toHaveBeenCalled();
+  });
   test('인증되지 않은 요청은 거부한다', async () => {
     sessionMock.mockResolvedValue(null);
     expect((await POST(request())).status).toBe(401);
     expect(findUserMock).not.toHaveBeenCalled();
+  });
+
+  test('session without user ID is unauthorized', async () => {
+    sessionMock.mockResolvedValue(session(null));
+    expect((await POST(request())).status).toBe(401);
+    expect(findUserMock).not.toHaveBeenCalled();
+    expect(transactionMock).not.toHaveBeenCalled();
   });
 
   test('확인 문구가 다르면 삭제하지 않는다', async () => {

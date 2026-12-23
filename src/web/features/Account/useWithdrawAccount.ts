@@ -1,18 +1,27 @@
 'use client';
 
 import { useSession, signOut } from 'next-auth/react';
+import { useLayoutEffect, useRef } from 'react';
 import { clearLocalAccountData } from '../../../infrastructure/storage/clearLocalAccountData';
 
-export type WithdrawOutcome = { ok: true } | { ok: false; message: string };
+export type WithdrawOutcome =
+  | { ok: true }
+  | { ok: false; kind?: 'failure'; message: string }
+  | { ok: false; kind: 'identity-changed'; message: string };
+
+export type WithdrawAction = (() => Promise<WithdrawOutcome>) & {
+  capture: () => () => Promise<WithdrawOutcome>;
+};
 
 /** 서버가 요구하는 확인 문구. 사용자가 모달에 직접 입력하는 값과 같다. */
 export const WITHDRAW_CONFIRM_PHRASE = '탈퇴';
 
-// 실패 문구는 전부 "계정은 삭제되지 않았습니다"로 끝난다. 그렇지 않으면 사용자는 절반쯤
-// 일어난 것인지 알 수 없고, 확인할 방법도 없다.
 function withdrawFailureMessage(status: number, serverMessage?: string): string {
   if (status === 401) {
     return '로그인이 만료되었습니다. 다시 로그인한 뒤 탈퇴를 진행해 주세요. 계정은 삭제되지 않았습니다.';
+  }
+  if (status === 409 || status === 428) {
+    return '로그인 계정이 변경되었습니다. 페이지를 새로고침하고 다시 확인해 주세요. 계정은 삭제되지 않았습니다.';
   }
   if (status === 429) {
     return '너무 많은 요청입니다. 잠시 후 다시 시도해 주세요. 계정은 삭제되지 않았습니다.';
@@ -40,39 +49,71 @@ interface UseWithdrawAccountOptions {
  */
 export function useWithdrawAccount(
   { onBeforeSignOut }: UseWithdrawAccountOptions = {}
-): () => Promise<WithdrawOutcome> {
+): WithdrawAction {
   const { data: session } = useSession();
+  const userId = session?.user?.id;
+  const identityRef = useRef({ userId, generation: 0 });
+  // Commit identity changes before browser events or pending promises can run.
+  useLayoutEffect(() => {
+    identityRef.current = { userId, generation: identityRef.current.generation + 1 };
+    return () => {
+      identityRef.current = { userId: undefined, generation: identityRef.current.generation + 1 };
+    };
+  }, [userId]);
 
-  return async () => {
-    const userId = session?.user?.id;
+  const withdraw = async (generation: number): Promise<WithdrawOutcome> => {
+    if (identityRef.current.generation !== generation || identityRef.current.userId !== userId) {
+      return { ok: false, kind: 'identity-changed', message: '로그인 계정이 변경되었습니다. 확인 창을 닫고 다시 진행해 주세요.' };
+    }
     if (!userId) {
       return { ok: false, message: '로그인 정보를 확인할 수 없습니다. 페이지를 새로고침한 뒤 다시 시도해 주세요.' };
     }
 
+    const isSameIdentity = () => identityRef.current.userId === userId && identityRef.current.generation === generation;
+    const unknownAfterChange = (): WithdrawOutcome => ({
+      ok: false, kind: 'identity-changed',
+      message: '로그인 계정이 변경되어 계정 삭제 여부를 확인할 수 없습니다. 계정 상태를 확인해 주세요.',
+    });
     let res: Response;
     try {
       res = await fetch('/api/user/withdraw', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Expected-User-Id': userId },
         body: JSON.stringify({ confirm: WITHDRAW_CONFIRM_PHRASE }),
       });
     } catch (err) {
       console.error('Failed to reach withdraw endpoint:', err);
-      return { ok: false, message: '네트워크에 연결하지 못했습니다. 계정은 삭제되지 않았습니다. 잠시 후 다시 시도해 주세요.' };
+      if (!isSameIdentity()) return unknownAfterChange();
+      return { ok: false, message: '서버 응답을 받지 못해 계정 삭제 여부를 확인할 수 없습니다. 다시 로그인하여 계정 상태를 확인해 주세요.' };
     }
 
     if (!res.ok) {
       // 본문 파싱 실패는 오류 사유를 모른다는 뜻일 뿐이므로 상태 코드로 판단한다.
       const body = await res.json().catch(() => null);
+      if (!isSameIdentity()) return unknownAfterChange();
       return { ok: false, message: withdrawFailureMessage(res.status, body?.error) };
     }
 
-    // 2xx면 성공이다. 본문 파싱 실패를 실패로 취급하면 이미 삭제된 계정에 대해 사용자가
-    // 재시도하게 되고, 그 재시도는 401을 맞는다.
+    // A response may arrive after a different identity (or A→B→A) was observed.
+    const identityChanged = (): WithdrawOutcome => ({
+      ok: false, kind: 'identity-changed',
+      message: '요청한 계정의 탈퇴가 완료되었지만 로그인 계정이 변경되어 이후 처리를 중단했습니다. 계정 상태를 확인해 주세요.',
+    });
+    if (!isSameIdentity()) return identityChanged();
+    // A successful server deletion cannot justify clearing data from a newer session.
     clearLocalAccountData(userId);
-
+    if (!isSameIdentity()) return identityChanged();
     onBeforeSignOut?.();
+    if (!isSameIdentity()) return identityChanged();
     await signOut({ callbackUrl: '/' });
     return { ok: true };
   };
+
+  const capture = () => {
+    const generation = identityRef.current.generation;
+    return () => withdraw(generation);
+  };
+  const action = () => capture()();
+  action.capture = capture;
+  return action;
 }

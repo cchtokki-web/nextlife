@@ -1,15 +1,18 @@
 import { NextResponse } from 'next/server';
 import { getAppSession } from '@/core/utils/getAppSession';
+import { expectedIdentityError } from '@/core/utils/expectedIdentity';
 import { prisma } from '@/infrastructure/db/prisma';
 import { isDevMode } from '@/core/utils/isDevMode';
 
-export async function GET(_req: Request) {
+export async function GET(req: Request) {
   try {
     const session = await getAppSession();
 
     if (!session?.user?.id || (isDevMode() && !session.user.email)) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
+    const identityError = expectedIdentityError(req, session.user.id);
+    if (identityError) return identityError;
 
     const user = await prisma.user.findUnique({
       where: isDevMode() ? { email: session.user.email! } : { id: session.user.id },
@@ -37,6 +40,8 @@ export async function PUT(req: Request) {
     if (!session?.user?.id || (isDevMode() && !session.user.email)) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
+    const identityError = expectedIdentityError(req, session.user.id);
+    if (identityError) return identityError;
 
     const body = await req.json();
     

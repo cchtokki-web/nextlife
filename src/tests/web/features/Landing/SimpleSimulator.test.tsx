@@ -1,8 +1,13 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
-vi.mock('next-auth/react', () => ({ useSession: () => ({ data: null, status: 'unauthenticated' }) }));
+const auth = vi.hoisted(() => ({ data: null as null | { user: { id: string } }, status: 'unauthenticated' }));
+vi.mock('next-auth/react', () => ({ useSession: () => auth }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
+vi.mock('@/core/utils/crypto', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/core/utils/crypto')>(),
+  encryptData: vi.fn(async () => ({ isEncrypted: true, ciphertext: 'x', iv: 'y' })),
+}));
 
 import { SimpleSimulator } from '@/web/features/Landing/SimpleSimulator';
 import {
@@ -10,6 +15,31 @@ import {
   type InvestmentPropensity,
   type SimpleSimulationInput,
 } from '@/core/usecases/SimpleSimulationAdapter';
+
+test('signed-in simulator sends initiating identity on scenario read and write', async () => {
+  localStorage.clear();
+  sessionStorage.clear();
+  auth.data = { user: { id: 'user-1' } };
+  auth.status = 'authenticated';
+  localStorage.setItem('nextlife_e2ee_key_user-1', 'ABCDEF');
+  const fetchMock = vi.fn(async (url: string) => ({ ok: true, json: async () => url === '/api/scenarios' ? { data: [{ id: 's1', isDefault: true }] } : { isDevMode: false } }));
+  vi.stubGlobal('fetch', fetchMock);
+  try {
+    render(<SimpleSimulator />);
+    fireEvent.click(screen.getByRole('button', { name: /이동하기/ }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => url === '/api/scenarios/s1')).toBe(true));
+    const calls = fetchMock.mock.calls as unknown as Array<[string, RequestInit | undefined]>;
+    const requests = calls.filter(([url]) => url.startsWith('/api/scenarios'));
+    expect(requests).toHaveLength(2);
+    for (const [, init] of requests) expect(new Headers(init?.headers).get('X-Expected-User-Id')).toBe('user-1');
+  } finally {
+    auth.data = null;
+    auth.status = 'unauthenticated';
+    localStorage.clear();
+    sessionStorage.clear();
+    vi.unstubAllGlobals();
+  }
+});
 
 describe('SimpleSimulator 금액 입력', () => {
   // 저장값(원)을 곧바로 되돌려 그리면 지우는 순간 0이 다시 찍혀 «0»을 지울 수 없다.

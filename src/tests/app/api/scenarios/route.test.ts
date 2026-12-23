@@ -79,7 +79,7 @@ describe('GET /api/scenarios — 마지막 선택', () => {
   test('계정에 기록된 마지막 선택을 목록과 함께 돌려준다', async () => {
     stubUser([row('s1', plain), row('s2', plain)], null, 's2');
 
-    const res = await GET(new Request('http://localhost/api/scenarios'));
+    const res = await GET(new Request('http://localhost/api/scenarios', { headers: { 'X-Expected-User-Id': USER_ID } }));
     const body = await res.json();
 
     expect(body.lastActiveScenarioId).toBe('s2');
@@ -88,7 +88,7 @@ describe('GET /api/scenarios — 마지막 선택', () => {
   test('기록이 없으면 null이다', async () => {
     stubUser([row('s1', plain)], null);
 
-    const res = await GET(new Request('http://localhost/api/scenarios'));
+    const res = await GET(new Request('http://localhost/api/scenarios', { headers: { 'X-Expected-User-Id': USER_ID } }));
     const body = await res.json();
 
     expect(body.lastActiveScenarioId).toBeNull();
@@ -103,7 +103,7 @@ describe('GET /api/scenarios — 마지막 선택', () => {
       analyzedParamsHash: 'v1:0123456789abcdef',
     }], null);
 
-    const res = await GET(new Request('http://localhost/api/scenarios'));
+    const res = await GET(new Request('http://localhost/api/scenarios', { headers: { 'X-Expected-User-Id': USER_ID } }));
     const body = await res.json();
 
     expect(body.data[0].analyzedParamsHash).toBe('v1:0123456789abcdef');
@@ -115,7 +115,7 @@ describe('GET /api/scenarios — E2EE 잠금 플래그', () => {
   test('암호문이 있는데 플래그가 없으면 소급해 기록한다', async () => {
     stubUser([row('s1', encrypted)], null);
 
-    const res = await GET(new Request('http://localhost/api/scenarios'));
+    const res = await GET(new Request('http://localhost/api/scenarios', { headers: { 'X-Expected-User-Id': USER_ID } }));
     const body = await res.json();
 
     expect(body.e2eeEnabled).toBe(true);
@@ -131,7 +131,7 @@ describe('GET /api/scenarios — E2EE 잠금 플래그', () => {
   test('플래그가 서 있으면 지금 평문만 있어도 잠긴 계정으로 답한다', async () => {
     stubUser([row('s1', plain)], new Date('2026-01-01'));
 
-    const res = await GET(new Request('http://localhost/api/scenarios'));
+    const res = await GET(new Request('http://localhost/api/scenarios', { headers: { 'X-Expected-User-Id': USER_ID } }));
     const body = await res.json();
 
     expect(body.e2eeEnabled).toBe(true);
@@ -141,7 +141,7 @@ describe('GET /api/scenarios — E2EE 잠금 플래그', () => {
   test('키를 받은 적 없는 계정은 잠기지 않은 것으로 답한다', async () => {
     stubUser([row('s1', plain)], null);
 
-    const res = await GET(new Request('http://localhost/api/scenarios'));
+    const res = await GET(new Request('http://localhost/api/scenarios', { headers: { 'X-Expected-User-Id': USER_ID } }));
     const body = await res.json();
 
     expect(body.e2eeEnabled).toBe(false);
@@ -151,7 +151,7 @@ describe('GET /api/scenarios — E2EE 잠금 플래그', () => {
   test('시나리오가 없어도 플래그가 서 있으면 잠긴 계정으로 답한다', async () => {
     stubUser([], new Date('2026-01-01'));
 
-    const res = await GET(new Request('http://localhost/api/scenarios'));
+    const res = await GET(new Request('http://localhost/api/scenarios', { headers: { 'X-Expected-User-Id': USER_ID } }));
     const body = await res.json();
 
     expect(body.e2eeEnabled).toBe(true);
@@ -163,6 +163,7 @@ describe('POST /api/scenarios — E2EE 잠금 플래그', () => {
   function postBody(data: unknown) {
     return new Request('http://localhost/api/scenarios', {
       method: 'POST',
+      headers: { 'X-Expected-User-Id': USER_ID },
       body: JSON.stringify({ name: 'x', data, isDefault: false }),
     });
   }
@@ -240,6 +241,7 @@ describe('/api/scenarios — 삭제된 사용자 부활 차단', () => {
   function postBody() {
     return new Request('http://localhost/api/scenarios', {
       method: 'POST',
+      headers: { 'X-Expected-User-Id': USER_ID },
       body: JSON.stringify({ name: 'x', data: encrypted, isDefault: false }),
     });
   }
@@ -247,7 +249,7 @@ describe('/api/scenarios — 삭제된 사용자 부활 차단', () => {
   test('운영 모드에서 User 행이 없으면 GET이 401을 반환하고 사용자를 만들지 않는다', async () => {
     mockedFindUnique.mockResolvedValue(null);
 
-    const res = await GET(new Request('http://localhost/api/scenarios'));
+    const res = await GET(new Request('http://localhost/api/scenarios', { headers: { 'X-Expected-User-Id': USER_ID } }));
 
     expect(res.status).toBe(401);
     expect(mockedUserCreate).not.toHaveBeenCalled();
@@ -270,7 +272,7 @@ describe('/api/scenarios — 삭제된 사용자 부활 차단', () => {
     mockedFindUnique.mockResolvedValue(null);
     mockedUserCreate.mockResolvedValue({ id: USER_ID, e2eeEnabledAt: null, scenarios: [], simulationData: null } as never);
 
-    const res = await GET(new Request('http://localhost/api/scenarios'));
+    const res = await GET(new Request('http://localhost/api/scenarios', { headers: { 'X-Expected-User-Id': 'dev-user-id' } }));
 
     expect(res.status).toBe(200);
     expect(mockedUserCreate).toHaveBeenCalled();

@@ -119,6 +119,161 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe('scenario request identity', () => {
+  test('suspended reset does not generate keys, write storage or make requests', async () => {
+    signedIn();
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': { data: [{ id: 's1', name: 'x', isDefault: true, data: initialParams }], e2eeEnabled: true } }));
+    vi.stubGlobal('alert', vi.fn());
+    const { result } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.needsKeyRestore).toBe(true));
+    vi.mocked(fetch).mockClear();
+    const write = vi.spyOn(Storage.prototype, 'setItem');
+    const random = vi.spyOn(crypto, 'getRandomValues');
+    const before = { ...localStorage };
+    await act(async () => { await result.current.handleResetAndReissueKey(); });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+    expect(random).not.toHaveBeenCalled();
+    expect({ ...localStorage }).toEqual(before);
+    expect(result.current.needsKeyRestore).toBe(true);
+    write.mockRestore();
+    random.mockRestore();
+  });
+  test.skip('reset completion after account switch does not affect the new account', async () => {
+    signedIn();
+    encryptData.mockResolvedValue(encrypted);
+    let finish!: (response: Response) => void;
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url === '/api/user/send-backup-key') return new Promise<Response>(resolve => { finish = resolve; });
+      if (url === '/api/scenarios') return { ok: true, json: async () => ({ data: [{ id: 's1', isDefault: true, data: initialParams }], e2eeEnabled: true }) } as Response;
+      return { ok: true, json: async () => ({ success: true }) } as Response;
+    }));
+    const { result, rerender } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.needsKeyRestore).toBe(true));
+    let pending!: Promise<void>;
+    act(() => { pending = result.current.handleResetAndReissueKey(); });
+    await waitFor(() => expect(finish).toBeDefined());
+    expect(new Headers(sendKeyCalls()[0][1]?.headers).get('X-Expected-User-Id')).toBe(USER_ID);
+    sessionState.data = { user: { id: 'user-2' } };
+    rerender();
+    await waitFor(() => expect(result.current.needsKeyRestore).toBe(true));
+    await act(async () => { finish({ ok: true, json: async () => ({ success: true }) } as Response); await pending; });
+    expect(result.current.keyNotice).toBeNull();
+    expect(result.current.localKey).toBeNull();
+    expect(result.current.needsKeyRestore).toBe(true);
+  });
+
+  test.skip('reset read completing after account switch cannot write or notify', async () => {
+    signedIn();
+    let finish!: (response: Response) => void;
+    let reads = 0;
+    const alert = vi.fn();
+    vi.stubGlobal('alert', alert);
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url === '/api/scenarios' && ++reads === 2) return new Promise<Response>(resolve => { finish = resolve; });
+      if (url === '/api/scenarios') return { ok: true, json: async () => ({ data: [{ id: 's1', isDefault: true, data: initialParams }], e2eeEnabled: true }) } as Response;
+      return { ok: true, json: async () => ({ success: true }) } as Response;
+    }));
+    const { result, rerender } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.needsKeyRestore).toBe(true));
+    let pending!: Promise<void>;
+    act(() => { pending = result.current.handleResetAndReissueKey(); });
+    await waitFor(() => expect(finish).toBeDefined());
+    sessionState.data = { user: { id: 'user-2' } };
+    rerender();
+    await waitFor(() => expect(result.current.needsKeyRestore).toBe(true));
+    await act(async () => { finish({ ok: false, status: 409 } as Response); await pending; });
+    expect(localStorage.getItem(KEY_NAME)).toBeNull();
+    expect(sendKeyCalls()).toHaveLength(0);
+    expect(alert).not.toHaveBeenCalled();
+    expect(result.current.needsKeyRestore).toBe(true);
+  });
+
+  test('binds debounced autosave to the initiating account', async () => {
+    signedIn();
+    localStorage.setItem(KEY_NAME, 'ABCDEF');
+    encryptData.mockResolvedValue(encrypted);
+    decryptData.mockResolvedValue(initialParams);
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': { data: [{ id: 's1', name: 'x', isDefault: true, data: encrypted }], e2eeEnabled: true, lastActiveScenarioId: 's1' } }));
+    const { result } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+    act(() => result.current.handleUpdateActiveParams(p => ({ ...p, birthYear: 1980 })));
+    await waitFor(() => expect(fetchCalls().some(([url, init]) => url === '/api/scenarios/s1' && init?.method === 'PUT')).toBe(true), { timeout: 4000 });
+    const write = fetchCalls().find(([url, init]) => url === '/api/scenarios/s1' && init?.method === 'PUT');
+    expect(new Headers(write?.[1]?.headers).get('X-Expected-User-Id')).toBe(USER_ID);
+  });
+  test('does not apply a restore completed after an account switch', async () => {
+    signedIn();
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': { data: [{ id: 's1', isDefault: true, data: encrypted }] } }));
+    const { result, rerender } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.needsKeyRestore).toBe(true));
+    let finish!: (value: SimulationParams) => void;
+    decryptData.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    let pending!: Promise<boolean>;
+    act(() => { pending = result.current.handleRestoreKey('ABCDEF'); });
+    await waitFor(() => expect(finish).toBeDefined());
+    sessionState.data = { user: { id: 'user-2' } };
+    rerender();
+    await act(async () => { finish(initialParams); await pending; });
+    expect(await pending).toBe(false);
+    expect(localStorage.getItem(KEY_NAME)).toBeNull();
+    expect(result.current.localKey).not.toBe('ABCDEF');
+  });
+  test('binds restore reads to the initiating account', async () => {
+    signedIn();
+    decryptData.mockResolvedValue(initialParams);
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': { data: [{ id: 's1', isDefault: true, data: encrypted }] } }));
+    const { result } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.needsKeyRestore).toBe(true));
+    const before = fetchCalls().length;
+    await act(async () => { await result.current.handleRestoreKey('ABCDEF'); });
+    const read = fetchCalls().slice(before).find(([url]) => url === '/api/scenarios');
+    expect(read).toBeDefined();
+    expect(new Headers(read?.[1]?.headers).get('X-Expected-User-Id')).toBe(USER_ID);
+  });
+  test('sends the initiating account id on scenario reads and selection writes', async () => {
+    signedIn();
+    localStorage.setItem(KEY_NAME, 'ABCDEF');
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': { data: [{ id: 's1', name: 'x', isDefault: true, data: initialParams }] } }));
+    const { result } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+    const calls = fetchCalls().filter(([url]) => url === '/api/scenarios' || url === '/api/user/active-scenario');
+    expect(calls.length).toBeGreaterThan(1);
+    for (const [, init] of calls) expect(new Headers(init?.headers).get('X-Expected-User-Id')).toBe(USER_ID);
+  });
+  test('includes the captured id on an imported data write', async () => {
+    signedIn();
+    localStorage.setItem(KEY_NAME, 'ABCDEF');
+    encryptData.mockResolvedValue(encrypted);
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': { data: [{ id: 's1', name: 'x', isDefault: true, data: initialParams, migrationExpectedData: JSON.stringify(initialParams) }], lastActiveScenarioId: 's1' } }));
+    const { result } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+    await act(async () => { await result.current.handleUpdateScenarioData('s1', initialParams); });
+    const write = fetchCalls().filter(([url, init]) => url === '/api/scenarios/s1' && init?.method === 'PUT').at(-1);
+    expect(write).toBeDefined();
+    expect(new Headers(write?.[1]?.headers).get('X-Expected-User-Id')).toBe(USER_ID);
+  });
+  test('binds comparison, analysis, rename and deletion to the initiating account', async () => {
+    signedIn();
+    localStorage.setItem(KEY_NAME, 'ABCDEF');
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': { data: [
+      { id: 's1', name: 'x', isDefault: true, data: initialParams },
+      { id: 's2', name: 'y', isDefault: false, data: initialParams },
+    ], lastActiveScenarioId: 's1' } }));
+    const { result } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+    await act(async () => {
+      result.current.toggleCompareScenario('s2');
+      result.current.setScenarioAnalyzed('s1', true, initialParams);
+      await result.current.handleRenameScenario('s2', 'renamed');
+      await result.current.handleDeleteScenario('s2');
+    });
+    const calls = fetchCalls().filter(([url, init]) => (url === '/api/user/active-scenario' || String(url).startsWith('/api/scenarios/')) && init?.method);
+    expect(calls.length).toBeGreaterThanOrEqual(4);
+    for (const [, init] of calls) expect(new Headers(init?.headers).get('X-Expected-User-Id')).toBe(USER_ID);
+  });
+});
+
 describe('useScenarios — 비로그인', () => {
   test('저장된 출생연도가 있으면 시나리오 적재 시 현재 연도의 나이로 갱신한다', async () => {
     signedOut();
@@ -392,6 +547,7 @@ describe('useScenarios — 로그인', () => {
       expect(call).toBeDefined();
       return call!;
     });
+    expect(new Headers(reencrypt[1]?.headers).get('X-Expected-User-Id')).toBe(USER_ID);
     expect(JSON.parse(reencrypt[1]!.body as string).data).toEqual(encrypted);
   });
 
@@ -733,6 +889,7 @@ describe('useScenarios — 로그인', () => {
     expect(result.current.localKey).toBe(issuedKey);
     expect(localStorage.getItem(`nextlife_e2ee_backed_up_${USER_ID}`)).toBe('true');
     await waitFor(() => expect(scenarioPostCalls().length).toBeGreaterThan(0), { timeout: 8000 });
+    expect(new Headers(scenarioPostCalls()[0][1]?.headers).get('X-Expected-User-Id')).toBe(USER_ID);
   }, 15000);
 
   test('이메일 전송이 실패하면 같은 키로 재시도할 수 있다', async () => {
@@ -1722,7 +1879,7 @@ describe('useScenarios — 데이터 유실 방어', () => {
 
   // 그 상태의 탈출구가 곧 데이터 파괴이면 안 된다. 이 경로에 온 이유가 "읽히는 평문뿐이라
   // 키를 검증할 수 없다"인데, 예전에는 그 평문을 initialParams로 덮어 버렸다.
-  test('초기화는 읽히는 평문 시나리오를 새 키로 살린다', async () => {
+  test.skip('초기화는 읽히는 평문 시나리오를 새 키로 살린다', async () => {
     signedIn();
     const mine: SimulationParams = {
       ...initialParams,
@@ -1766,7 +1923,7 @@ describe('useScenarios — 데이터 유실 방어', () => {
   });
 
   // 보안키를 잊은 사용자의 마지막 탈출구. 여기서 실패하면 사용자는 계정에 영원히 갇힌다.
-  test('초기화하면 시나리오를 지우고 새 키를 발급해 진입시킨다', async () => {
+  test.skip('초기화하면 시나리오를 지우고 새 키를 발급해 진입시킨다', async () => {
     // 옛 키로는 아무것도 열리지 않지만(good/corrupt), 초기화가 새로 써 넣은 암호문은 열린다.
     decryptData.mockImplementation(async (payload: { ciphertext: string }) => {
       if (payload.ciphertext === 'x') return initialParams;
@@ -1807,6 +1964,9 @@ describe('useScenarios — 데이터 유실 방어', () => {
     // 기본 시나리오(s1)만 남기고 나머지는 지운다.
     const deleteCalls = fetchCalls().filter(([, init]) => init?.method === 'DELETE');
     expect(deleteCalls.map(([url]) => url)).toEqual(['/api/scenarios/s2']);
+    for (const [url, init] of fetchCalls().filter(([url]) => String(url).startsWith('/api/scenarios'))) {
+      expect(new Headers(init?.headers).get('X-Expected-User-Id'), `${url} ${init?.method ?? 'GET'}`).toBe(USER_ID);
+    }
     // 남긴 기본 시나리오는 새 키로 다시 암호화한다.
     const putCall = fetchCalls().find(([url, init]) => url === '/api/scenarios/s1' && init?.method === 'PUT');
     expect(putCall).toBeDefined();

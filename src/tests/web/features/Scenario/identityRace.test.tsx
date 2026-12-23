@@ -1,0 +1,22 @@
+import {test,expect,vi} from 'vitest';
+import {renderHook,act,waitFor} from '@testing-library/react';
+const auth={data:{user:{id:'A'}},status:'authenticated'};
+const encrypt=vi.fn();
+vi.mock('next-auth/react',()=>({useSession:()=>auth,signOut:vi.fn()}));
+vi.mock('@/core/utils/crypto',async(importOriginal)=>({...await importOriginal(),encryptData:(...args:unknown[])=>encrypt(...args),decryptData:async()=>initialParams}));
+import {useScenarios} from '@/web/features/Scenario/useScenarios';
+import {initialParams} from '@/infrastructure/storage/localStore';
+test('A B A stale import cannot write after return',async()=>{
+ localStorage.setItem('nextlife_e2ee_key_A','ABCDEF'); localStorage.setItem('nextlife_e2ee_key_B','ABCDEF');
+ let finish!:(v:unknown)=>void; encrypt.mockImplementation(()=>new Promise(resolve=>{finish=resolve}));
+ const fetchMock=vi.fn(async(url:string,init?:RequestInit)=>({ok:true,json:async()=>url==='/api/scenarios'?{data:[{id:'s1',name:'x',isDefault:true,data:{isEncrypted:true,ciphertext:'x',iv:'y'}}],lastActiveScenarioId:'s1'}:{success:true}}));
+ vi.stubGlobal('fetch',fetchMock);
+ const {result,rerender}=renderHook(()=>useScenarios()); await waitFor(()=>expect(result.current.isLoaded).toBe(true));
+ let pending!:Promise<boolean>; act(()=>{pending=result.current.handleUpdateScenarioData('s1',{...initialParams,birthYear:1980})});
+ await waitFor(()=>expect(finish).toBeDefined());
+ auth.data={user:{id:'B'}}; rerender(); await waitFor(()=>expect(result.current.isLoaded).toBe(true));
+ auth.data={user:{id:'A'}}; rerender(); await waitFor(()=>expect(result.current.isLoaded).toBe(true));
+ const count=()=>fetchMock.mock.calls.filter(([url,init])=>url==='/api/scenarios/s1'&&init?.method==='PUT').length;
+ const before=count(); await act(async()=>{finish({isEncrypted:true,ciphertext:'x',iv:'y'});await pending});
+ expect(count()).toBe(before);
+});

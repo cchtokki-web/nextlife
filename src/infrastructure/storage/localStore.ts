@@ -1,5 +1,5 @@
 import { SimulationParams } from '../../core/entities/types';
-import { SIMULATOR_PARAMS_KEY } from './storageKeys';
+import { SIMULATOR_PARAMS_KEY, accountSimulatorParamsKey } from './storageKeys';
 import { initialParams } from './defaultParams';
 import {
   normalizeSimulationParamsWithIssues,
@@ -10,10 +10,10 @@ import {
 // 순환 참조를 끊자고 그 호출부를 전부 옮길 이유는 없다.
 export { initialParams } from './defaultParams';
 
-export const loadParams = (): SimulationParams => {
+export const loadParams = (userId?: string): SimulationParams => {
   if (typeof window === 'undefined') return initialParams;
   try {
-    const data = localStorage.getItem(SIMULATOR_PARAMS_KEY);
+    const data = localStorage.getItem(userId ? accountSimulatorParamsKey(userId) : SIMULATOR_PARAMS_KEY);
     if (!data || data === 'undefined' || data === 'null') return initialParams;
     // 예전에는 `userProfile`이 있고 `assets`가 배열이면 통과시켜 그대로 캐스팅했다.
     // 그 두 조건은 «있느냐»만 볼 뿐 «무엇이냐»를 보지 않아, 문자열 수량이나 NaN 이율이
@@ -26,7 +26,7 @@ export const loadParams = (): SimulationParams => {
     // 시작하게 되는데, 원본을 그대로 두면 다음 자동 저장이 그 위를 덮어 복구할 수 없게 된다.
     // 읽지 못한 원문을 따로 챙겨 두고, 그 사실을 로그에 남긴다.
     console.error('Failed to load simulation params from LocalStorage:', e);
-    stashUnreadableParams();
+    if (!userId) stashUnreadableParams();
   }
   return initialParams;
 };

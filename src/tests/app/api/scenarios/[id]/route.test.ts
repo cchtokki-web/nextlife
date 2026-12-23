@@ -43,6 +43,7 @@ function put(data: unknown) {
     new Request(`http://localhost/api/scenarios/${SCENARIO_ID}`, {
       method: 'PUT',
       body: JSON.stringify({ data }),
+      headers: { 'X-Expected-User-Id': USER_ID },
     }),
     { params: Promise.resolve({ id: SCENARIO_ID }) }
   );
@@ -63,6 +64,7 @@ function putBody(body: unknown) {
     new Request(`http://localhost/api/scenarios/${SCENARIO_ID}`, {
       method: 'PUT',
       body: JSON.stringify(body),
+      headers: { 'X-Expected-User-Id': USER_ID },
     }),
     { params: Promise.resolve({ id: SCENARIO_ID }) }
   );
@@ -70,7 +72,7 @@ function putBody(body: unknown) {
 
 function del(id: string) {
   return DELETE(
-    new Request(`http://localhost/api/scenarios/${id}`, { method: 'DELETE' }),
+    new Request(`http://localhost/api/scenarios/${id}`, { method: 'DELETE', headers: { 'X-Expected-User-Id': USER_ID } }),
     { params: Promise.resolve({ id }) }
   );
 }
@@ -154,6 +156,7 @@ describe('PUT /api/scenarios/[id] — E2EE 잠금 플래그', () => {
     const res = await PUT(
       new Request(`http://localhost/api/scenarios/${SCENARIO_ID}`, {
         method: 'PUT',
+        headers: { 'X-Expected-User-Id': USER_ID },
         body: JSON.stringify({ name: '새 이름' }),
       }),
       { params: Promise.resolve({ id: SCENARIO_ID }) }

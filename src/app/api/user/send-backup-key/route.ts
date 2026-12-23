@@ -4,6 +4,7 @@ import { prisma } from '@/infrastructure/db/prisma';
 import { sendSecurityKeyEmail } from '@/core/utils/emailSender';
 import { isRateLimited } from '@/core/utils/rateLimiter';
 import { isSecurityKey, normalizeSecurityKey } from '@/core/utils/securityKey';
+import { expectedIdentityError } from '@/core/utils/expectedIdentity';
 import bcrypt from 'bcrypt';
 
 const SEND_FAILED_MESSAGE = '이메일로 보안키를 보내지 못했습니다. 잠시 후 다시 시도해 주세요.';
@@ -16,6 +17,9 @@ export async function POST(req: Request) {
     if (!userId) {
       return NextResponse.json({ error: '로그인이 필요합니다. 다시 로그인해 주세요.' }, { status: 401 });
     }
+
+    const identityError = expectedIdentityError(req, userId);
+    if (identityError) return identityError;
 
     if (isRateLimited(`send-backup-key:${userId}`, 5, 5 * 60 * 1000)) {
       return NextResponse.json({ error: '너무 많은 요청입니다. 잠시 후 다시 시도해 주세요.' }, { status: 429 });
