@@ -42,6 +42,18 @@ NextLife는 현재 자산과 투자 현황을 바탕으로 은퇴 목표를 최�
   문장을 인쇄합니다.
 - **브라우저 내 계산과 E2EE** — 시나리오는 보안키로 브라우저에서 암호화되며 서버는 평문을
   알 수 없습니다. 계산과 추천 역시 브라우저 및 Web Worker에서 실행됩니다.
+- **계정 신원 보호** — 시나리오 GET·POST와 `/api/scenarios/[id]`의 PUT·DELETE,
+  백업키 발송 요청은 쿠키 세션 인증 뒤에 요청 시작 시점의 계정 ID
+  (`X-Expected-User-Id`)와 현재 인증 계정의 일치를 확인합니다. 계정이 바뀌었거나
+  헤더가 없으면 서버가 쓰기 전에 거절합니다. 헤더는 인증 수단이 아니라 일관성
+  precondition이며, 서버를 먼저 배포하고 모든 열린 탭을 새로고침해야 적용됩니다.
+  자세한 배포 순서는 [시나리오 신원 롤아웃](docs/scenario-identity-rollout.md)을 참고하세요.
+- **충돌 초안 복구** — 기본 시나리오 생성 충돌(409)이나 읽기 전용 전환으로 저장되지
+  않은 입력은 탭 메모리에만 격리 보존되며, 같은 계정으로 다시 로그인했을 때만
+  확인하거나 JSON으로 내보낼 수 있습니다. 새로고침하면 사라질 수 있으며, 내보낸
+  평문 JSON은 자동으로 복원되지 않습니다.
+- **빠른 진단** — 나이와 희망 은퇴 나이만으로 고정 가정 하에 간략히 계산하는
+  `/quick-diagnosis`를 별도로 제공합니다. 상세 분석은 `/simulator`에서 수행합니다.
 - **투자 비교 기준 보관** — 현재 계획을 시나리오 안에 별도 저장할 수 있습니다. 실제 수량
   자동 갱신과 저장된 기준을 이용한 진행 상황 비교는 아직 제공하지 않습니다.
 - **ETF 시세 자동 반영** — 시나리오를 열 때 현재 계획 ETF의 시세와 배당률을 조회합니다.
@@ -127,7 +139,15 @@ npm start            # 프로덕션 실행
 npm test             # vitest 전체 실행
 npm run test:watch   # vitest watch
 npm run lint         # eslint
+npm run test:retirement-domain-invariants  # 은퇴 도메인 불변식만 실행
+npm run harness:personas  # 페르소나 하니스(별도 설정)
+npm run harness:mass     # 대량 시나리오 하니스(별도 설정)
 ```
+
+`scripts/integration/`의 HTTP integration 테스트는 실제 서버·임시 SQLite·fake SMTP를
+돌리므로, 기본 `npm test`에는 포함되지 않습니다. OS 수준 네트워크 격리를 별도로
+확인한 뒤 opt-in 환경 변수와 함께 전용 설정으로 실행합니다. 자세한 내용은
+`scripts/integration/send-backup-key.http.integration.ts` 상단을 참고하세요.
 
 ---
 
@@ -141,15 +161,19 @@ src/
 ├── core/
 │   ├── entities/            # 시뮬레이션·목표·전략 도메인 모델
 │   ├── domain/input/        # 입력 정규화·검증
+│   ├── simulation/          # SimulationEngine과 레거시 엔진
 │   ├── evaluation/          # 목표 달성도와 HARD/SOFT 평가
 │   ├── strategy/            # 후보 생성·최적화
 │   ├── recommendation/      # 안정형·균형형·여유형 선정
+│   ├── application/         # 레거시 설정 변환 등 애플리케이션 계층
+│   ├── data/                # 내장 자산 데이터
+│   ├── utils/               # 암호화·한도·해시 등 공통 유틸리티
 │   └── usecases/
-│       ├── SimulationEngine.ts
 │       ├── tax/             # 중앙 세법 프로필과 세금 계산
 │       ├── montecarlo/      # 확률 경로·순서 리스크
 │       ├── healthcare/      # 의료비·건강보험료 추정
-│       └── dashboard/       # 화면·PDF 공용 파생 지표
+│       ├── dashboard/       # 화면·PDF 공용 파생 지표
+│       └── quickDiagnosis.ts  # 빠른 진단 고정 가정 계산
 ├── app/                     # Next.js App Router와 API
 ├── web/                     # 화면, 훅, Web Worker, 공용 UI
 ├── infrastructure/          # DB·스토리지 어댑터
@@ -196,6 +220,7 @@ next-auth · Recharts 3.8.1 · jsPDF 4.2.1 + html2canvas · Vitest 4.1.8
 
 - [사용자 매뉴얼 — 초보자·중급자·고급자](docs/user-manual.md)
 - [제품 요구사항](docs/PRD.md)
+- [시나리오 신원 롤아웃](docs/scenario-identity-rollout.md)
 - [에이전트 작업 지침](AGENTS.md)
 - `docs/releases/` — 릴리스별 변경 내역과 배경
 - [기여 안내](CONTRIBUTING.md)
