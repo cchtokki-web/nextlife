@@ -1,10 +1,9 @@
 'use client';
 
 import { useEffect, useId, useRef } from 'react';
-import { ArrowDown, ArrowUp, Check, Target } from 'lucide-react';
+import { Check, Target } from 'lucide-react';
 import {
   MAX_RETIREMENT_GOALS,
-  moveRetirementGoal,
   normalizeRetirementGoals,
   RETIREMENT_GOAL_CONSTRAINT_LABELS,
   confirmedTargetValue,
@@ -16,7 +15,8 @@ import {
 } from '../../../core/entities/retirementGoal';
 import { isQuantitativelyJudgedGoal } from '../../../core/usecases/goals/goalSuccessConditions';
 import { hasGoalScoreFormula } from '../../../core/usecases/goals/goalScoreSupport';
-import { RETIREMENT_GOAL_CATALOG, retirementGoalDefinition } from './goalCatalog';
+import { RETIREMENT_GOAL_CATALOG, retirementGoalDefinition, type RetirementGoalDefinition } from './goalCatalog';
+import { GOAL_PRESETS, isPresetActive } from './goalPresets';
 
 /**
  * 「확인이 필요한 목표」를 가리키는 신호. 관문은 다른 단계의 버튼 옆에 있으므로, 막기만
@@ -33,6 +33,17 @@ export interface GoalFocusRequest {
 
 const goalCardId = (type: RetirementGoalType) => `goal-card-${type}`;
 const targetInputId = (type: RetirementGoalType) => `goal-target-${type}`;
+
+/** 「직접 고르기」에서 항상 보이는 코어 목표. */
+const CORE_GOAL_TYPES: readonly RetirementGoalType[] = [
+  'LIVING_EXPENSE_STABILITY', 'EARLY_RETIREMENT', 'ASSET_SURVIVAL',
+  'COMFORTABLE_SPENDING', 'INHERITANCE', 'ASSET_GROWTH',
+];
+
+/** 정량 판정 대상이 아닌 전략 선호. 「전략 선호 (고급)」details 안에 기본 접힘으로 둔다. */
+const STRATEGY_PREFERENCE_GOAL_TYPES: readonly RetirementGoalType[] = [
+  'PENSION_OPTIMIZATION', 'TAX_OPTIMIZATION', 'RISK_REDUCTION', 'HOUSING_STABILITY',
+];
 
 interface RetirementGoalSelectorProps {
   goals: readonly RetirementGoal[];
@@ -80,6 +91,60 @@ export function RetirementGoalSelector({
         targetValue: defaultTarget(type),
       },
     ]));
+  };
+
+  // 프리셋 클릭은 기존 선택을 통째로 교체한다. 시드 금액은 toggleGoal과 같은
+  // defaultTarget 규칙을 쓰고, targetValueSource는 붙이지 않는다(제안 금액 유지).
+  const applyPreset = (preset: (typeof GOAL_PRESETS)[number]) => {
+    onChange(normalizeRetirementGoals(preset.goals.map((goal, index) => ({
+      type: goal.type,
+      priority: index + 1,
+      constraintType: goal.constraintType,
+      targetValue: defaultTarget(goal.type),
+    }))));
+  };
+
+  const renderGoalCard = (definition: RetirementGoalDefinition) => {
+    const isSelected = selectedTypes.has(definition.type);
+    const disabled = !isSelected && atLimit;
+    const isUnscored = !isQuantitativelyJudgedGoal(definition.type)
+      && !hasGoalScoreFormula(definition.type);
+    const optionId = `${selectorId}-${definition.type}`;
+    return (
+      <button
+        key={definition.type}
+        type="button"
+        aria-pressed={isSelected}
+        aria-labelledby={isUnscored ? `${optionId}-label` : undefined}
+        aria-describedby={isUnscored ? `${optionId}-description ${optionId}-assessment` : undefined}
+        disabled={disabled}
+        onClick={() => toggleGoal(definition.type)}
+        className={`min-h-24 rounded-xl border p-3 text-left transition ${
+          isSelected
+            ? 'border-primary bg-primary/10'
+            : 'border-card-border bg-black/10 hover:border-primary/50'
+        } disabled:cursor-not-allowed disabled:opacity-40`}
+      >
+        <span className="flex items-start justify-between gap-2">
+          <span id={isUnscored ? `${optionId}-label` : undefined} className="text-sm font-bold break-keep text-foreground">
+            {definition.label}
+          </span>
+          <span className={`flex size-5 shrink-0 items-center justify-center rounded-full border ${
+            isSelected ? 'border-primary bg-primary text-white' : 'border-card-border'
+          }`} aria-hidden="true">
+            {isSelected && <Check size={13} />}
+          </span>
+        </span>
+        <span id={isUnscored ? `${optionId}-description` : undefined} className="mt-1.5 block text-xs leading-relaxed break-keep text-foreground-muted">
+          {definition.description}
+        </span>
+        {isUnscored && (
+          <span id={`${optionId}-assessment`} className="mt-1.5 block text-xs font-semibold leading-relaxed break-keep text-foreground">
+            선택해도 점수와 정량 판정에 반영되지 않아요.
+          </span>
+        )}
+      </button>
+    );
   };
 
   /** 사용자가 «직접» 고친 값만 반영하는 경로. */
@@ -176,7 +241,7 @@ export function RetirementGoalSelector({
           <div className="min-w-0">
             <h2 className="text-base font-bold break-keep text-foreground">원하는 노후를 선택하세요</h2>
             <p className="mt-1 text-xs leading-relaxed break-keep text-foreground-muted">
-              최대 5개까지 선택한 뒤, 나에게 중요한 순서대로 정렬해 주세요.
+              중요한 순서대로 골라 주세요. 고른 순서가 우선순위가 됩니다.
             </p>
           </div>
           <span className="shrink-0 rounded-full bg-primary/15 px-2.5 py-1 text-xs font-bold text-primary">
@@ -188,51 +253,62 @@ export function RetirementGoalSelector({
         </p>
       </div>
 
-      {/* 목표 카드도 같은 360px 사이드바 안에서 그려진다. 뷰포트가 아니라 이 카드가
-          실제로 쥔 폭을 기준으로 2단을 편다. */}
-      <div className="grid grid-cols-1 gap-2 @min-[26rem]/goals:grid-cols-2">
-        {RETIREMENT_GOAL_CATALOG.map((definition) => {
-          const isSelected = selectedTypes.has(definition.type);
-          const disabled = !isSelected && atLimit;
-          const isUnscored = !isQuantitativelyJudgedGoal(definition.type)
-            && !hasGoalScoreFormula(definition.type);
-          const optionId = `${selectorId}-${definition.type}`;
-          return (
-            <button
-              key={definition.type}
-              type="button"
-              aria-pressed={isSelected}
-              aria-labelledby={isUnscored ? `${optionId}-label` : undefined}
-              aria-describedby={isUnscored ? `${optionId}-description ${optionId}-assessment` : undefined}
-              disabled={disabled}
-              onClick={() => toggleGoal(definition.type)}
-              className={`min-h-24 rounded-xl border p-3 text-left transition ${
-                isSelected
-                  ? 'border-primary bg-primary/10'
-                  : 'border-card-border bg-black/10 hover:border-primary/50'
-              } disabled:cursor-not-allowed disabled:opacity-40`}
-            >
-              <span className="flex items-start justify-between gap-2">
-                <span id={isUnscored ? `${optionId}-label` : undefined} className="text-sm font-bold break-keep text-foreground">
-                  {definition.label}
+      <div className="flex flex-col gap-2.5">
+        <h3 className="text-sm font-bold text-foreground">노후 유형으로 빠르게 고르기</h3>
+        <div className="grid grid-cols-1 gap-2 @min-[26rem]/goals:grid-cols-2">
+          {GOAL_PRESETS.map((preset) => {
+            const isActive = isPresetActive(preset, selected);
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                aria-pressed={isActive}
+                onClick={() => applyPreset(preset)}
+                className={`min-h-24 rounded-xl border p-3 text-left transition ${
+                  isActive
+                    ? 'border-primary bg-primary/10'
+                    : 'border-card-border bg-black/10 hover:border-primary/50'
+                }`}
+              >
+                <span className="flex items-start justify-between gap-2">
+                  <span className="text-sm font-bold break-keep text-foreground">{preset.label}</span>
+                  <span className={`flex size-5 shrink-0 items-center justify-center rounded-full border ${
+                    isActive ? 'border-primary bg-primary text-white' : 'border-card-border'
+                  }`} aria-hidden="true">
+                    {isActive && <Check size={13} />}
+                  </span>
                 </span>
-                <span className={`flex size-5 shrink-0 items-center justify-center rounded-full border ${
-                  isSelected ? 'border-primary bg-primary text-white' : 'border-card-border'
-                }`} aria-hidden="true">
-                  {isSelected && <Check size={13} />}
+                <span className="mt-1.5 block text-xs leading-relaxed break-keep text-foreground-muted">
+                  {preset.description}
                 </span>
-              </span>
-              <span id={isUnscored ? `${optionId}-description` : undefined} className="mt-1.5 block text-xs leading-relaxed break-keep text-foreground-muted">
-                {definition.description}
-              </span>
-              {isUnscored && (
-                <span id={`${optionId}-assessment`} className="mt-1.5 block text-xs font-semibold leading-relaxed break-keep text-foreground">
-                  선택해도 점수와 정량 판정에 반영되지 않아요.
-                </span>
-              )}
-            </button>
-          );
-        })}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-2.5">
+        <h3 className="text-sm font-bold text-foreground">직접 고르기</h3>
+        {/* 목표 카드도 같은 360px 사이드바 안에서 그려진다. 뷰포트가 아니라 이 카드가
+            실제로 쥔 폭을 기준으로 2단을 편다. */}
+        <div className="grid grid-cols-1 gap-2 @min-[26rem]/goals:grid-cols-2">
+          {RETIREMENT_GOAL_CATALOG
+            .filter((definition) => CORE_GOAL_TYPES.includes(definition.type))
+            .map(renderGoalCard)}
+        </div>
+        <details className="rounded-xl border border-card-border bg-black/10 p-3">
+          <summary className="cursor-pointer text-sm font-bold break-keep text-foreground">
+            전략 선호 (고급)
+          </summary>
+          <p className="mt-2 text-xs leading-relaxed break-keep text-foreground-muted">
+            정량 판정 대상이 아닌 전략 선호라서 따로 모았어요.
+          </p>
+          <div className="mt-3 grid grid-cols-1 gap-2 @min-[26rem]/goals:grid-cols-2">
+            {RETIREMENT_GOAL_CATALOG
+              .filter((definition) => STRATEGY_PREFERENCE_GOAL_TYPES.includes(definition.type))
+              .map(renderGoalCard)}
+          </div>
+        </details>
       </div>
 
       {selected.length > 0 && (
@@ -240,7 +316,7 @@ export function RetirementGoalSelector({
           <h3 className="flex items-center gap-2 text-sm font-bold text-foreground">
             <Target size={15} className="text-primary" /> 목표 우선순위
           </h3>
-          {selected.map((goal, index) => {
+          {selected.map((goal) => {
             const definition = retirementGoalDefinition(goal.type);
             // 「이 목표를 계산이 판정하는가」의 출처는 엔진이다(goalSuccessConditions).
             //
@@ -292,22 +368,6 @@ export function RetirementGoalSelector({
                   <span className="min-w-0 flex-1 text-sm font-semibold break-keep text-foreground">
                     {definition.label}
                   </span>
-                  <button
-                    type="button" aria-label={`${definition.label} 우선순위 올리기`}
-                    disabled={index === 0}
-                    onClick={() => onChange(moveRetirementGoal(selected, goal.type, -1))}
-                    className="rounded-md border border-card-border p-1 text-foreground-muted disabled:opacity-30"
-                  >
-                    <ArrowUp size={14} />
-                  </button>
-                  <button
-                    type="button" aria-label={`${definition.label} 우선순위 내리기`}
-                    disabled={index === selected.length - 1}
-                    onClick={() => onChange(moveRetirementGoal(selected, goal.type, 1))}
-                    className="rounded-md border border-card-border p-1 text-foreground-muted disabled:opacity-30"
-                  >
-                    <ArrowDown size={14} />
-                  </button>
                 </div>
 
                 <div className="mt-3 flex flex-col gap-3">

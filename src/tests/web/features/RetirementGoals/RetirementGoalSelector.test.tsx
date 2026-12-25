@@ -59,7 +59,11 @@ describe('RetirementGoalSelector', () => {
   test('주거 안정을 고르기 전에 점수와 정량 판정에 반영되지 않음을 안내한다', () => {
     render(<SelectorHarness />);
 
+    // 주거 안정은 기본 접힌 <details> 안에 있으므로, 먼저 열어 눈에 보이게 한다.
     const housing = screen.getByRole('button', { name: /주거 안정/, pressed: false });
+    const details = housing.closest('details');
+    expect(details).not.toBeNull();
+    details!.open = true;
     const note = '선택해도 점수와 정량 판정에 반영되지 않아요.';
     expect(within(housing).getByText(note)).toBeVisible();
     expect(housing).toHaveAccessibleDescription(expect.stringContaining(note));
@@ -782,14 +786,77 @@ describe('RetirementGoalSelector', () => {
     });
   });
 
-  test('우선순위 이동 버튼으로 선택 순서를 바꾼다', () => {
-    render(<SelectorHarness />);
+  test('선택한 순서가 곧 우선순위가 되고 우선순위 이동 버튼은 없다', () => {
+    const seen: RetirementGoal[][] = [];
+    render(<SelectorHarness onGoals={(goals) => seen.push(goals)} />);
+
     fireEvent.click(screen.getByRole('button', { name: /빠른 은퇴/ }));
     fireEvent.click(screen.getByRole('button', { name: /자산 고갈 방지/ }));
-    fireEvent.click(screen.getByRole('button', { name: '자산 고갈 방지 우선순위 올리기' }));
 
-    const priorities = screen.getAllByText(/^[12]$/).map((item) => item.textContent);
-    expect(priorities).toEqual(['1', '2']);
-    expect(screen.getByRole('button', { name: '자산 고갈 방지 우선순위 올리기' })).toBeDisabled();
+    expect(seen.at(-1)!.map((goal) => goal.type)).toEqual(['EARLY_RETIREMENT', 'ASSET_SURVIVAL']);
+    expect(seen.at(-1)!.map((goal) => goal.priority)).toEqual([1, 2]);
+
+    const earlyCard = document.getElementById('goal-card-EARLY_RETIREMENT');
+    const survivalCard = document.getElementById('goal-card-ASSET_SURVIVAL');
+    expect(earlyCard).not.toBeNull();
+    expect(survivalCard).not.toBeNull();
+    expect(within(earlyCard!).getByText('1')).toBeInTheDocument();
+    expect(within(survivalCard!).getByText('2')).toBeInTheDocument();
+
+    expect(screen.queryByRole('button', { name: /우선순위 (올리기|내리기)/ })).toBeNull();
+  });
+
+  describe('목표 프리셋', () => {
+    test('「안정형」 클릭 시 생활비 안정·자산 고갈 방지 2개가 순서대로 선택되고 생활비 시드가 채워진다', () => {
+      const seen: RetirementGoal[][] = [];
+      render(<SelectorHarness onGoals={(goals) => seen.push(goals)} />);
+
+      fireEvent.click(screen.getByRole('button', { name: /안정형/ }));
+
+      const applied = seen.at(-1)!;
+      expect(applied.map((goal) => goal.type)).toEqual(['LIVING_EXPENSE_STABILITY', 'ASSET_SURVIVAL']);
+      expect(applied.map((goal) => goal.priority)).toEqual([1, 2]);
+      expect(applied[0]).toMatchObject({ type: 'LIVING_EXPENSE_STABILITY', targetValue: 3500000 });
+      for (const goal of applied) {
+        expect(goal.targetValueSource).toBeUndefined();
+        expect('targetValueSource' in goal).toBe(false);
+      }
+      expect(screen.getByLabelText('목표 월 생활비')).toHaveValue('3,500,000');
+    });
+
+    test('프리셋 적용이 기존 선택을 교체한다', () => {
+      const seen: RetirementGoal[][] = [];
+      render(
+        <SelectorHarness
+          initial={[{ type: 'COMFORTABLE_SPENDING', priority: 1, constraintType: 'SOFT', targetValue: 3500000 }]}
+          onGoals={(goals) => seen.push(goals)}
+        />,
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /안정형/ }));
+
+      expect(seen.at(-1)!.map((goal) => goal.type)).toEqual(['LIVING_EXPENSE_STABILITY', 'ASSET_SURVIVAL']);
+    });
+
+    test('프리셋 클릭 후 해당 프리셋만 aria-pressed=true이다', () => {
+      render(<SelectorHarness />);
+
+      fireEvent.click(screen.getByRole('button', { name: /안정형/ }));
+
+      expect(screen.getByRole('button', { name: /안정형/ })).toHaveAttribute('aria-pressed', 'true');
+      for (const label of ['여유형', '일찍 그만둘래요', '남기고 싶은 형']) {
+        expect(screen.getByRole('button', { name: new RegExp(label) }))
+          .toHaveAttribute('aria-pressed', 'false');
+      }
+    });
+
+    test('「남기고 싶은 형」의 상속 금액은 2년치 생활비 시드이다', () => {
+      render(<SelectorHarness />);
+
+      fireEvent.click(screen.getByRole('button', { name: /남기고 싶은 형/ }));
+
+      expect(screen.getByLabelText('남기고 싶은 최소 자산'))
+        .toHaveValue((3500000 * 24).toLocaleString());
+    });
   });
 });
