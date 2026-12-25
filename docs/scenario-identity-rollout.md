@@ -33,10 +33,21 @@
 - 이 precondition은 "시작 계정과 현재 인증 계정이 다르면 거절"하는 것까지만 보장한다.
   같은 계정으로의 중복·지연 요청은 여전히 기존 rate limit 등 기존 방안에 맡긴다.
 
-## 1단계: `/api/scenarios` GET·POST 계정 바인딩
+## 2단계: `/api/scenarios/[id]` PUT·DELETE 계정 바인딩
 
-`GET`과 `POST`(수집형)만 이번 단계의 범위다. `/api/scenarios/[id]`의 PUT·DELETE는
-여전히 이 precondition을 적용하지 않는다.
+`/api/scenarios/[id]`의 `PUT`과 `DELETE`에도 같은 precondition을 적용했다.
+
+- 서버(`src/app/api/scenarios/[id]/route.ts`)는 `getAppSession`으로 인증한 뒤,
+  `prisma.user.findUnique` **이전에** `X-Expected-User-Id`를 확인한다. 미인증 401,
+  헤더 누락 428, 불일치 409. 기존 pending·소유권·E2EE 검사는 그대로 유지한다.
+- 클라이언트는 `useScenarios.ts`의 저장 PUT(`enqueueScenarioDataSave`)·`DELETE`·
+  이름 변경 PUT·`persistScenarioAnalyzed`(분석 표시 PUT)와 `SimpleSimulator.tsx`의
+  PUT에서, 요청 시작 시 캡처한 `session.user.id`를 헤더로 고정해 보낸다.
+  `persistScenarioAnalyzed`는 모듈 함수이므로 `userId` 파라미터를 추가해 호출부에서
+  시작 시점 계정을 전달한다.
+- 헤더는 인증 수단이 아니다. 쿠키 세션 인증과 기존 검사를 대체하지 않는다.
+- 이 단계도 동일 계정 다중 탭의 순서·중복, 발송된 요청 취소, 실제 쿠키 경계 E2E를
+  해결하지 않는다.
 
 - 서버(`src/app/api/scenarios/route.ts`)는 `getAppSession`으로 인증한 뒤, DB 조회·
   트랜잭션·개발 사용자 생성 **이전에** `X-Expected-User-Id`를 확인한다. 미인증 401,

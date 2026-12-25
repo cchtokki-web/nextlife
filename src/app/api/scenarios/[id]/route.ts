@@ -5,6 +5,20 @@ import { prisma } from '@/infrastructure/db/prisma';
 import { isEncryptedPayload } from '@/core/utils/crypto';
 import { parseCompareScenarioIds } from '@/core/utils/compareScenarios';
 
+// X-Expected-User-Id는 인증 수단이 아니다. 쿠키 세션으로 인증한 뒤, 요청을 시작한
+// 시점의 계정과 현재 인증된 계정이 같은지 precondition으로만 확인한다. DB 조회보다
+// 먼저 실패해야 오래된 탭의 요청이 다른 계정에 적용되지 않는다.
+function expectedUserIdMismatch(req: Request, sessionUserId: string): NextResponse | null {
+  const expectedUserId = req.headers.get('X-Expected-User-Id');
+  if (!expectedUserId) {
+    return NextResponse.json({ error: '요청한 계정을 확인할 수 없습니다. 새로고침 후 다시 시도해 주세요.' }, { status: 428 });
+  }
+  if (expectedUserId !== sessionUserId) {
+    return NextResponse.json({ error: '계정이 변경되어 시나리오 요청을 중단했습니다. 다시 시도해 주세요.' }, { status: 409 });
+  }
+  return null;
+}
+
 export async function PUT(
   req: Request,
   { params }: { params: Promise<{ id: string }> }
@@ -16,6 +30,9 @@ export async function PUT(
     if (!session || !session.user || !session.user.id) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
+
+    const mismatch = expectedUserIdMismatch(req, session.user.id);
+    if (mismatch) return mismatch;
 
     const user = await prisma.user.findUnique({
       where: { id: session.user.id },
@@ -162,6 +179,9 @@ export async function DELETE(
     if (!session || !session.user || !session.user.id) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
+
+    const mismatch = expectedUserIdMismatch(req, session.user.id);
+    if (mismatch) return mismatch;
 
     const user = await prisma.user.findUnique({
       where: { id: session.user.id },

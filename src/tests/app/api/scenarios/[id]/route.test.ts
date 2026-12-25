@@ -47,6 +47,7 @@ function put(data: unknown) {
   return PUT(
     new Request(`http://localhost/api/scenarios/${SCENARIO_ID}`, {
       method: 'PUT',
+      headers: { 'X-Expected-User-Id': USER_ID },
       body: JSON.stringify({ data }),
     }),
     { params: Promise.resolve({ id: SCENARIO_ID }) }
@@ -67,6 +68,7 @@ function putBody(body: unknown) {
   return PUT(
     new Request(`http://localhost/api/scenarios/${SCENARIO_ID}`, {
       method: 'PUT',
+      headers: { 'X-Expected-User-Id': USER_ID },
       body: JSON.stringify(body),
     }),
     { params: Promise.resolve({ id: SCENARIO_ID }) }
@@ -75,7 +77,7 @@ function putBody(body: unknown) {
 
 function del(id: string) {
   return DELETE(
-    new Request(`http://localhost/api/scenarios/${id}`, { method: 'DELETE' }),
+    new Request(`http://localhost/api/scenarios/${id}`, { method: 'DELETE', headers: { 'X-Expected-User-Id': USER_ID } }),
     { params: Promise.resolve({ id }) }
   );
 }
@@ -188,6 +190,7 @@ describe('PUT /api/scenarios/[id] — E2EE 잠금 플래그', () => {
     const res = await PUT(
       new Request(`http://localhost/api/scenarios/${SCENARIO_ID}`, {
         method: 'PUT',
+        headers: { 'X-Expected-User-Id': USER_ID },
         body: JSON.stringify({ name: '새 이름' }),
       }),
       { params: Promise.resolve({ id: SCENARIO_ID }) }
@@ -403,6 +406,78 @@ describe('DELETE /api/scenarios/[id] — 마지막 선택 정리', () => {
       data: { lastActiveScenarioId: null, compareScenarioIds: null },
     });
   });
+
+// X-Expected-User-Id는 인증 수단이 아니다. 쿠키 세션 인증 직후, prisma.user.findUnique
+// 이전에 시작 계정과 인증 계정의 일치만 확인한다.
+describe('/api/scenarios/[id] — X-Expected-User-Id 계정 바인딩', () => {
+  const headerFor = (...rest: [expected?: string]): Record<string, string> =>
+    rest.length === 0 ? { 'X-Expected-User-Id': USER_ID } : rest[0] === undefined ? {} : { 'X-Expected-User-Id': rest[0] };
+  const putReq = (...rest: [expected?: string]) => new Request(`http://localhost/api/scenarios/${SCENARIO_ID}`, {
+    method: 'PUT', headers: headerFor(...rest), body: JSON.stringify({ analyzed: true }),
+  });
+  const delReq = (...rest: [expected?: string]) => new Request(`http://localhost/api/scenarios/${SCENARIO_ID}`, {
+    method: 'DELETE', headers: headerFor(...rest),
+  });
+  const expectNoDbLookup = () => {
+    expect(mockedUserFindUnique).not.toHaveBeenCalled();
+    expect(vi.mocked(prisma.scenario.findUnique)).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  };
+
+  test('PUT: 세션이 없으면 헤더가 없어도 401이고 DB 조회가 없다', async () => {
+    mockedGetServerSession.mockResolvedValue(null as never);
+    const res = await PUT(putReq(undefined), { params: Promise.resolve({ id: SCENARIO_ID }) });
+    expect(res.status).toBe(401);
+    expectNoDbLookup();
+  });
+
+  test('DELETE: 세션이 없으면 헤더가 없어도 401이고 DB 조회가 없다', async () => {
+    mockedGetServerSession.mockResolvedValue(null as never);
+    const res = await DELETE(delReq(undefined), { params: Promise.resolve({ id: SCENARIO_ID }) });
+    expect(res.status).toBe(401);
+    expectNoDbLookup();
+  });
+
+  test('PUT: 헤더가 없으면 428이고 DB 조회가 없다', async () => {
+    const res = await PUT(putReq(undefined), { params: Promise.resolve({ id: SCENARIO_ID }) });
+    expect(res.status).toBe(428);
+    expectNoDbLookup();
+  });
+
+  test('DELETE: 헤더가 없으면 428이고 DB 조회가 없다', async () => {
+    const res = await DELETE(delReq(undefined), { params: Promise.resolve({ id: SCENARIO_ID }) });
+    expect(res.status).toBe(428);
+    expectNoDbLookup();
+  });
+
+  test('PUT: A 헤더와 B 세션이 다르면 409이고 DB 조회가 없다', async () => {
+    mockedGetServerSession.mockResolvedValue({ user: { id: 'user-b' } } as never);
+    const res = await PUT(putReq('user-a'), { params: Promise.resolve({ id: SCENARIO_ID }) });
+    expect(res.status).toBe(409);
+    expectNoDbLookup();
+  });
+
+  test('DELETE: A 헤더와 B 세션이 다르면 409이고 DB 조회가 없다', async () => {
+    mockedGetServerSession.mockResolvedValue({ user: { id: 'user-b' } } as never);
+    const res = await DELETE(delReq('user-a'), { params: Promise.resolve({ id: SCENARIO_ID }) });
+    expect(res.status).toBe(409);
+    expectNoDbLookup();
+  });
+
+  test('PUT: 헤더가 세션과 일치하면 기존 성공 경로를 따른다', async () => {
+    stubUser(null);
+    const res = await PUT(putReq(), { params: Promise.resolve({ id: SCENARIO_ID }) });
+    expect(res.status).toBe(200);
+    expect(mockedScenarioUpdate).toHaveBeenCalled();
+  });
+
+  test('DELETE: 헤더가 세션과 일치하면 기존 성공 경로를 따른다', async () => {
+    stubUser(null, SCENARIO_ID);
+    const res = await DELETE(delReq(), { params: Promise.resolve({ id: SCENARIO_ID }) });
+    expect(res.status).toBe(200);
+    expect(vi.mocked(prisma.scenario.deleteMany)).toHaveBeenCalled();
+  });
+});
 
   test('기본 시나리오는 지울 수 없고 마지막 선택도 그대로다', async () => {
     stubUser(null, SCENARIO_ID);

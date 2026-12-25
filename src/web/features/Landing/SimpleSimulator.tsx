@@ -523,7 +523,7 @@ export function SimpleSimulator() {
                             if (defaultScenario) {
                               await fetch(`/api/scenarios/${defaultScenario.id}`, {
                                 method: 'PUT',
-                                headers: { 'Content-Type': 'application/json' },
+                                headers: { 'Content-Type': 'application/json', 'X-Expected-User-Id': userId },
                                 body: JSON.stringify({ data: await encryptData(finalParams, e2eeKey, userId) })
                               });
                             }

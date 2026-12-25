@@ -76,13 +76,13 @@ describe('scenario DELETE and active selection SQLite guard', () => {
       } })))) as never);
     const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
-      expect((await DELETE(new Request('http://localhost', { method: 'DELETE' }), { params: Promise.resolve({ id: 's1' }) })).status).toBe(500);
+      expect((await DELETE(new Request('http://localhost', { method: 'DELETE', headers: { 'X-Expected-User-Id': 'owner' } }), { params: Promise.resolve({ id: 's1' }) })).status).toBe(500);
       expect(await other.scenario.findUnique({ where: { id: 's1' } })).not.toBeNull();
       const user = await other.user.findUniqueOrThrow({ where: { id: 'owner' } });
       expect(user.lastActiveScenarioId).toBe('s1');
       expect(user.compareScenarioIds).toBe('["s1"]');
     } finally { spy.mockRestore(); errorLog.mockRestore(); }
-    expect((await DELETE(new Request('http://localhost', { method: 'DELETE' }), { params: Promise.resolve({ id: 's1' }) })).status).toBe(200);
+    expect((await DELETE(new Request('http://localhost', { method: 'DELETE', headers: { 'X-Expected-User-Id': 'owner' } }), { params: Promise.resolve({ id: 's1' }) })).status).toBe(200);
     expect(await other.scenario.findUnique({ where: { id: 's1' } })).toBeNull();
     const user = await other.user.findUniqueOrThrow({ where: { id: 'owner' } });
     expect(user.lastActiveScenarioId).toBeNull();
@@ -141,7 +141,7 @@ describe('scenario DELETE and active selection SQLite guard', () => {
         } });
       } })))) as never);
     try {
-      const response = DELETE(new Request('http://localhost', { method: 'DELETE' }), { params: Promise.resolve({ id: 's1' }) });
+      const response = DELETE(new Request('http://localhost', { method: 'DELETE', headers: { 'X-Expected-User-Id': 'owner' } }), { params: Promise.resolve({ id: 's1' }) });
       await waiting;
       const reset = other.user.update({ where: { id: 'owner' }, data: { securityKeyResetPending: true } });
       expect(await Promise.race([reset.then(() => true), new Promise<false>(resolve => setTimeout(() => resolve(false), 100))])).toBe(false);
@@ -198,7 +198,7 @@ describe('scenario DELETE and active selection SQLite guard', () => {
       return user;
     }) as never);
     try {
-      const response = await DELETE(new Request('http://localhost', { method: 'DELETE' }), { params: Promise.resolve({ id: 's1' }) });
+      const response = await DELETE(new Request('http://localhost', { method: 'DELETE', headers: { 'X-Expected-User-Id': 'owner' } }), { params: Promise.resolve({ id: 's1' }) });
       expect(response.status).toBe(409);
       expect(await other.scenario.findUnique({ where: { id: 's1' } })).not.toBeNull();
       const user = await other.user.findUniqueOrThrow({ where: { id: 'owner' } });
@@ -212,21 +212,21 @@ describe('scenario PUT SQLite concurrency', () => {
   test('empty update returns the owned scenario without changing either row', async () => {
     const scenario = await other.scenario.findUniqueOrThrow({ where: { id: 's1' } });
     const user = await other.user.findUniqueOrThrow({ where: { id: 'owner' } });
-    const response = await PUT(new Request('http://localhost', { method: 'PUT', body: '{}' }), { params: Promise.resolve({ id: 's1' }) });
+    const response = await PUT(new Request('http://localhost', { method: 'PUT', headers: { 'X-Expected-User-Id': 'owner' }, body: '{}' }), { params: Promise.resolve({ id: 's1' }) });
     expect(response.status).toBe(200);
     expect((await response.json()).data).toMatchObject({ id: 's1', data: { old: true } });
     expect(await other.scenario.findUniqueOrThrow({ where: { id: 's1' } })).toEqual(scenario);
     expect(await other.user.findUniqueOrThrow({ where: { id: 'owner' } })).toEqual(user);
   });
   test('empty update rechecks reset and deletion after body reading', async () => {
-    const request = new Request('http://localhost', { method: 'PUT' });
+    const request = new Request('http://localhost', { method: 'PUT', headers: { 'X-Expected-User-Id': 'owner' } });
     request.json = async () => {
       await other.user.update({ where: { id: 'owner' }, data: { securityKeyResetPending: true } });
       return {};
     };
     expect((await PUT(request, { params: Promise.resolve({ id: 's1' }) })).status).toBe(409);
     await other.user.update({ where: { id: 'owner' }, data: { securityKeyResetPending: false } });
-    const deletedRequest = new Request('http://localhost', { method: 'PUT' });
+    const deletedRequest = new Request('http://localhost', { method: 'PUT', headers: { 'X-Expected-User-Id': 'owner' } });
     deletedRequest.json = async () => { await other.scenario.delete({ where: { id: 's1' } }); return {}; };
     expect((await PUT(deletedRequest, { params: Promise.resolve({ id: 's1' }) })).status).toBe(404);
     expect((await other.user.findUniqueOrThrow({ where: { id: 'owner' } })).simulationData).toBe('{"old":true}');
@@ -234,7 +234,7 @@ describe('scenario PUT SQLite concurrency', () => {
 
   test('ordinary default update commits the scenario and mirror together', async () => {
     const response = await PUT(new Request('http://localhost/api/scenarios/s1', {
-      method: 'PUT', body: JSON.stringify({ data: { changed: true } }),
+      method: 'PUT', headers: { 'X-Expected-User-Id': 'owner' }, body: JSON.stringify({ data: { changed: true } }),
     }), { params: Promise.resolve({ id: 's1' }) });
     expect(response.status).toBe(200);
     expect((await other.scenario.findUniqueOrThrow({ where: { id: 's1' } })).data).toBe('{"changed":true}');
@@ -242,7 +242,7 @@ describe('scenario PUT SQLite concurrency', () => {
   });
 
   test('a scenario removed during body reading returns 404 without touching the mirror', async () => {
-    const request = new Request('http://localhost/api/scenarios/s1', { method: 'PUT' });
+    const request = new Request('http://localhost/api/scenarios/s1', { method: 'PUT', headers: { 'X-Expected-User-Id': 'owner' } });
     request.json = async () => {
       await other.scenario.delete({ where: { id: 's1' } });
       return { data: { changed: true } };
@@ -256,7 +256,7 @@ describe('scenario PUT SQLite concurrency', () => {
     let entered!: () => void;
     const waiting = new Promise<void>(resolve => { entered = resolve; });
     const gate = new Promise<void>(resolve => { release = resolve; });
-    const request = new Request('http://localhost/api/scenarios/s1', { method: 'PUT' });
+    const request = new Request('http://localhost/api/scenarios/s1', { method: 'PUT', headers: { 'X-Expected-User-Id': 'owner' } });
     request.json = async () => { entered(); await gate; return { data: { changed: true } }; };
     const response = PUT(request, { params: Promise.resolve({ id: 's1' }) });
     await waiting;
@@ -292,7 +292,7 @@ describe('scenario PUT SQLite concurrency', () => {
       })))) as never);
     try {
       const response = PUT(new Request('http://localhost/api/scenarios/s1', {
-        method: 'PUT', body: JSON.stringify({ data: { changed: true } }),
+        method: 'PUT', headers: { 'X-Expected-User-Id': 'owner' }, body: JSON.stringify({ data: { changed: true } }),
       }), { params: Promise.resolve({ id: 's1' }) });
       await waiting;
       const reset = other.user.update({ where: { id: 'owner' }, data: { securityKeyResetPending: true } });

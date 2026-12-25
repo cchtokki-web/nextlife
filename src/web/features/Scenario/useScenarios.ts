@@ -336,10 +336,10 @@ const persistCompareScenarioIds = (compareScenarioIds: string[]): void => {
 // 이 요청이 E2EE와 완전히 무관하지는 않다 — 서버는 복원 불가능한 고정폭 해시만 보관한다는
 // 것이 그 안전성의 근거다(scenarioAnalysisHash의 계약). 키가 없는 세션에서 안전한 이유는
 // 여전히 같다: 보낼 평문이 없으므로 잠긴 계정을 덮어쓸 수 없다.
-const persistScenarioAnalyzed = (scenarioId: string, analyzed: boolean, analyzedParamsHash: string | null): void => {
+const persistScenarioAnalyzed = (scenarioId: string, analyzed: boolean, analyzedParamsHash: string | null, userId: string): void => {
   fetch(`/api/scenarios/${scenarioId}`, {
     method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-Expected-User-Id': userId },
     body: JSON.stringify({
       analyzed,
       // truthiness가 아니라 «값을 아느냐»로 보낸다. 예전에는 해시가 null이면 키를 통째로
@@ -1057,7 +1057,7 @@ export function useScenarios() {
         scenarioSaveStartedRef.current.add(token);
         const res = await fetch(`/api/scenarios/${id}`, {
           method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'X-Expected-User-Id': origin.userId as string },
           body: JSON.stringify({ data: encrypted }),
         });
         if (res.ok) {
@@ -2269,6 +2269,7 @@ export function useScenarios() {
   const deleteOrigin: ScenarioOrigin = { userId: currentUserId, status, readOnly, generation: keyContext.generation, sessionEpoch: originSessionEpoch };
   const handleDeleteScenario = async (id: string) => {
     if (readOnly || status === 'loading' || !scenarioOwnerGateRef.current || !isCurrentScenarioOrigin(deleteOrigin)) return;
+    const expectedUserId = session?.user?.id;
     const target = scenarios.find(s => s.id === id);
     if (!target) return;
     if (target.isDefault) {
@@ -2286,7 +2287,7 @@ export function useScenarios() {
 
     if (status === 'authenticated' && !id.startsWith('local-')) {
       try {
-        const res = await fetch(`/api/scenarios/${id}`, { method: 'DELETE' });
+        const res = await fetch(`/api/scenarios/${id}`, { method: 'DELETE', ...(expectedUserId ? { headers: { 'X-Expected-User-Id': expectedUserId } } : {}) });
         // 이미 발송된 DELETE는 서버 취소 불가. 응답 뒤 출처가 어긋났으면
         // (A→B→A 포함) 새 세션 UI·활성 선택·비교 목록을 적용하지 않는다.
         if (!isCurrentScenarioOrigin(deleteOrigin)) return;
@@ -2308,12 +2309,13 @@ export function useScenarios() {
   const renameOrigin: ScenarioOrigin = { userId: currentUserId, status, readOnly, generation: keyContext.generation, sessionEpoch: originSessionEpoch };
   const handleRenameScenario = async (id: string, newName: string) => {
     if (readOnly || status === 'loading' || !scenarioOwnerGateRef.current || !isCurrentScenarioOrigin(renameOrigin)) return;
+    const expectedUserId = session?.user?.id;
     setScenarios(prev => prev.map(s => s.id === id ? { ...s, name: newName } : s));
     if (status === 'authenticated' && !id.startsWith('local-')) {
       try {
         await fetch(`/api/scenarios/${id}`, {
           method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...(expectedUserId ? { 'X-Expected-User-Id': expectedUserId } : {}) },
           body: JSON.stringify({ name: newName }),
         });
       } catch (err) {
@@ -2374,7 +2376,7 @@ export function useScenarios() {
       else localStorage.removeItem(LOCAL_ANALYZED_PARAMS_HASH_KEY);
       return;
     }
-    if (status === 'authenticated') persistScenarioAnalyzed(id, analyzed, analyzedParamsHash);
+    if (status === 'authenticated' && origin.userId) persistScenarioAnalyzed(id, analyzed, analyzedParamsHash, origin.userId);
   }, [status, readOnly, currentUserId, isReloadPreservedBlocked, scenarioOwnerMatches, keyContext.generation, originSessionEpoch, isCurrentScenarioOrigin]);
 
   const handleUpdateScenarioData = useCallback(async (id: string, newData: SimulationParams) => {
