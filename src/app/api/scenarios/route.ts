@@ -6,13 +6,30 @@ import { isDevMode } from '@/core/utils/isDevMode';
 import { MAX_SCENARIO_COUNT } from '@/core/utils/scenarioLimits';
 import { parseCompareScenarioIds } from '@/core/utils/compareScenarios';
 
-export async function GET(_req: Request) {
+// X-Expected-User-Id는 인증 수단이 아니다. 쿠키 세션으로 인증한 뒤, 요청을 시작한
+// 시점의 계정과 현재 인증된 계정이 같은지 precondition으로만 확인한다. DB 조회·
+// 트랜잭션·개발 사용자 생성보다 먼저 실패해야 오래된 탭의 요청이 다른 계정에 적용되지 않는다.
+function expectedUserIdMismatch(req: Request, sessionUserId: string): NextResponse | null {
+  const expectedUserId = req.headers.get('X-Expected-User-Id');
+  if (!expectedUserId) {
+    return NextResponse.json({ error: '요청한 계정을 확인할 수 없습니다. 새로고침 후 다시 시도해 주세요.' }, { status: 428 });
+  }
+  if (expectedUserId !== sessionUserId) {
+    return NextResponse.json({ error: '계정이 변경되어 시나리오 요청을 중단했습니다. 다시 시도해 주세요.' }, { status: 409 });
+  }
+  return null;
+}
+
+export async function GET(req: Request) {
   try {
     const session = await getAppSession();
 
     if (!session || !session.user || !session.user.id) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
+
+    const mismatch = expectedUserIdMismatch(req, session.user.id);
+    if (mismatch) return mismatch;
 
     const userId = session.user.id;
 
@@ -120,6 +137,9 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
+    const mismatch = expectedUserIdMismatch(req, session.user.id);
+    if (mismatch) return mismatch;
+
     const userId = session.user.id;
 
     let user = await prisma.user.findUnique({
@@ -177,6 +197,9 @@ export async function POST(req: Request) {
     }
 
     if (isDefault) {
+      // Create-only: an existing default belongs to an earlier (possibly
+      // concurrent) request. Never overwrite its data/name/updatedAt, the
+      // legacy mirror, or e2ee flags — report the conflict instead.
       const existingDefault = await tx.scenario.findFirst({
         where: {
           userId: user.id,
@@ -186,16 +209,9 @@ export async function POST(req: Request) {
       });
 
       if (existingDefault) {
-        const updatedScenario = await tx.scenario.update({
-          where: { id: existingDefault.id },
-          data: {
-            data: JSON.stringify(data),
-          },
-        });
-        if (encrypted) await tx.user.updateMany({ where: { id: user.id, e2eeEnabledAt: null }, data: { e2eeEnabledAt: new Date() } });
         return NextResponse.json(
-          { data: { ...updatedScenario, data: JSON.parse(updatedScenario.data) } },
-          { status: 200 }
+          { error: '기본 시나리오가 이미 있습니다. 기존 시나리오를 불러와 확인해 주세요.', code: 'DEFAULT_SCENARIO_EXISTS' },
+          { status: 409 }
         );
       }
     }

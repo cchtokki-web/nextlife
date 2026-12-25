@@ -17,6 +17,17 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: '로그인이 필요합니다. 다시 로그인해 주세요.' }, { status: 401 });
     }
 
+    // 헤더는 인증 수단이 아니다. 쿠키 세션으로 인증한 뒤, 요청을 시작한 시점의 계정과
+    // 현재 인증된 계정이 같은지 precondition으로만 확인한다. DB 조회·hash 변경·메일
+    // 발송·rate limit보다 먼저 실패해야 오래된 탭의 요청이 다른 계정에 적용되지 않는다.
+    const expectedUserId = req.headers.get('X-Expected-User-Id');
+    if (!expectedUserId) {
+      return NextResponse.json({ error: '요청한 계정을 확인할 수 없습니다. 새로고침 후 다시 시도해 주세요.' }, { status: 428 });
+    }
+    if (expectedUserId !== userId) {
+      return NextResponse.json({ error: '계정이 변경되어 보안키 전송을 중단했습니다. 다시 시도해 주세요.' }, { status: 409 });
+    }
+
     if (isRateLimited(`send-backup-key:${userId}`, 5, 5 * 60 * 1000)) {
       return NextResponse.json({ error: '너무 많은 요청입니다. 잠시 후 다시 시도해 주세요.' }, { status: 429 });
     }

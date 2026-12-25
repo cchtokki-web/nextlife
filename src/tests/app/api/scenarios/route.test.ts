@@ -67,7 +67,7 @@ function row(id: string, data: unknown): ScenarioRow {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  Object.assign(prisma, { $executeRaw: vi.fn().mockResolvedValue(1), $transaction: (fn: (tx: typeof prisma) => unknown) => fn(prisma) });
+  Object.assign(prisma, { $executeRaw: vi.fn().mockResolvedValue(1), $transaction: vi.fn((fn: (tx: typeof prisma) => unknown) => fn(prisma)) });
   mockedGetServerSession.mockResolvedValue({ user: { id: USER_ID } } as never);
   mockedUpdateMany.mockResolvedValue({ count: 1 });
   vi.mocked(prisma.scenario.count).mockResolvedValue(0);
@@ -78,7 +78,7 @@ describe('pending reset read-only', () => {
   test('POST rejects creation without touching scenarios', async () => {
     mockedFindUnique.mockResolvedValue({ id: USER_ID, securityKeyResetPending: true } as never);
     const res = await POST(new Request('http://localhost/api/scenarios', {
-      method: 'POST', body: JSON.stringify({ name: 'x', data: plain }),
+      method: 'POST', headers: { 'X-Expected-User-Id': USER_ID }, body: JSON.stringify({ name: 'x', data: plain }),
     }));
     expect(res.status).toBe(409);
     expect(prisma.scenario.create).not.toHaveBeenCalled();
@@ -90,7 +90,7 @@ describe('pending reset read-only', () => {
       id: USER_ID, securityKeyResetPending: true, e2eeEnabledAt: null,
       scenarios: [{ ...row('s1', encrypted), userId: USER_ID }, { ...row('s2', plain), isDefault: true, userId: USER_ID }],
     } as never);
-    const res = await GET(new Request('http://localhost/api/scenarios'));
+    const res = await GET(new Request('http://localhost/api/scenarios', { headers: { 'X-Expected-User-Id': USER_ID } }));
     expect((await res.json()).data).toHaveLength(2);
     expect(prisma.scenario.deleteMany).not.toHaveBeenCalled();
     expect(prisma.scenario.create).not.toHaveBeenCalled();
@@ -104,7 +104,7 @@ describe('GET /api/scenarios — 마지막 선택', () => {
   test('계정에 기록된 마지막 선택을 목록과 함께 돌려준다', async () => {
     stubUser([row('s1', plain), row('s2', plain)], null, 's2');
 
-    const res = await GET(new Request('http://localhost/api/scenarios'));
+    const res = await GET(new Request('http://localhost/api/scenarios', { headers: { 'X-Expected-User-Id': USER_ID } }));
     const body = await res.json();
 
     expect(body.lastActiveScenarioId).toBe('s2');
@@ -113,7 +113,7 @@ describe('GET /api/scenarios — 마지막 선택', () => {
   test('기록이 없으면 null이다', async () => {
     stubUser([row('s1', plain)], null);
 
-    const res = await GET(new Request('http://localhost/api/scenarios'));
+    const res = await GET(new Request('http://localhost/api/scenarios', { headers: { 'X-Expected-User-Id': USER_ID } }));
     const body = await res.json();
 
     expect(body.lastActiveScenarioId).toBeNull();
@@ -128,7 +128,7 @@ describe('GET /api/scenarios — 마지막 선택', () => {
       analyzedParamsHash: 'v1:0123456789abcdef',
     }], null);
 
-    const res = await GET(new Request('http://localhost/api/scenarios'));
+    const res = await GET(new Request('http://localhost/api/scenarios', { headers: { 'X-Expected-User-Id': USER_ID } }));
     const body = await res.json();
 
     expect(body.data[0].analyzedParamsHash).toBe('v1:0123456789abcdef');
@@ -140,7 +140,7 @@ describe('GET /api/scenarios — E2EE 잠금 플래그', () => {
   test('암호문이 있는데 플래그가 없으면 소급해 기록한다', async () => {
     stubUser([row('s1', encrypted)], null);
 
-    const res = await GET(new Request('http://localhost/api/scenarios'));
+    const res = await GET(new Request('http://localhost/api/scenarios', { headers: { 'X-Expected-User-Id': USER_ID } }));
     const body = await res.json();
 
     expect(body.e2eeEnabled).toBe(true);
@@ -156,7 +156,7 @@ describe('GET /api/scenarios — E2EE 잠금 플래그', () => {
   test('플래그가 서 있으면 지금 평문만 있어도 잠긴 계정으로 답한다', async () => {
     stubUser([row('s1', plain)], new Date('2026-01-01'));
 
-    const res = await GET(new Request('http://localhost/api/scenarios'));
+    const res = await GET(new Request('http://localhost/api/scenarios', { headers: { 'X-Expected-User-Id': USER_ID } }));
     const body = await res.json();
 
     expect(body.e2eeEnabled).toBe(true);
@@ -166,7 +166,7 @@ describe('GET /api/scenarios — E2EE 잠금 플래그', () => {
   test('키를 받은 적 없는 계정은 잠기지 않은 것으로 답한다', async () => {
     stubUser([row('s1', plain)], null);
 
-    const res = await GET(new Request('http://localhost/api/scenarios'));
+    const res = await GET(new Request('http://localhost/api/scenarios', { headers: { 'X-Expected-User-Id': USER_ID } }));
     const body = await res.json();
 
     expect(body.e2eeEnabled).toBe(false);
@@ -176,7 +176,7 @@ describe('GET /api/scenarios — E2EE 잠금 플래그', () => {
   test('시나리오가 없어도 플래그가 서 있으면 잠긴 계정으로 답한다', async () => {
     stubUser([], new Date('2026-01-01'));
 
-    const res = await GET(new Request('http://localhost/api/scenarios'));
+    const res = await GET(new Request('http://localhost/api/scenarios', { headers: { 'X-Expected-User-Id': USER_ID } }));
     const body = await res.json();
 
     expect(body.e2eeEnabled).toBe(true);
@@ -188,6 +188,7 @@ describe('POST /api/scenarios — E2EE 잠금 플래그', () => {
   function postBody(data: unknown) {
     return new Request('http://localhost/api/scenarios', {
       method: 'POST',
+      headers: { 'X-Expected-User-Id': USER_ID },
       body: JSON.stringify({ name: 'x', data, isDefault: false }),
     });
   }
@@ -258,6 +259,35 @@ describe('POST /api/scenarios — E2EE 잠금 플래그', () => {
   });
 });
 
+describe('POST /api/scenarios — 기본 시나리오 create-only', () => {
+  const defaultBody = () => new Request('http://localhost/api/scenarios', {
+    method: 'POST', headers: { 'X-Expected-User-Id': USER_ID },
+    body: JSON.stringify({ name: '기본 시나리오', data: plain, isDefault: true }),
+  });
+  beforeEach(() => {
+    mockedFindUnique.mockResolvedValue({ id: USER_ID, e2eeEnabledAt: null } as never);
+    vi.mocked(prisma.scenario.create).mockResolvedValue({
+      id: 's1', userId: USER_ID, name: '기본 시나리오', isDefault: true,
+      data: JSON.stringify(plain), createdAt: new Date(0), updatedAt: new Date(0),
+    } as never);
+  });
+  test('기존 기본이 있으면 409 DEFAULT_SCENARIO_EXISTS이고 update/create/flag 변경이 없다', async () => {
+    vi.mocked(prisma.scenario.findFirst).mockResolvedValue({ id: 'existing', name: '기존', isDefault: true, data: JSON.stringify({ v: 1 }) } as never);
+    const res = await POST(defaultBody());
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ code: 'DEFAULT_SCENARIO_EXISTS' });
+    expect(prisma.scenario.update).not.toHaveBeenCalled();
+    expect(prisma.scenario.create).not.toHaveBeenCalled();
+    expect(mockedUpdateMany).not.toHaveBeenCalled();
+  });
+  test('기존 기본이 없으면 201로 최초 생성한다', async () => {
+    vi.mocked(prisma.scenario.findFirst).mockResolvedValue(null);
+    const res = await POST(defaultBody());
+    expect(res.status).toBe(201);
+    expect(prisma.scenario.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ isDefault: true }) }));
+  });
+});
+
 // 세션 전략이 jwt라 User 행을 지워도 쿠키는 만료까지 살아 있다. 예전에는 이 라우트가 그
 // 토큰만 보고 없는 행을 되살려서, 탈퇴한 사용자가 시뮬레이터를 한 번 열기만 해도 같은 id로
 // 빈 계정이 부활했다.
@@ -265,6 +295,7 @@ describe('/api/scenarios — 삭제된 사용자 부활 차단', () => {
   function postBody() {
     return new Request('http://localhost/api/scenarios', {
       method: 'POST',
+      headers: { 'X-Expected-User-Id': USER_ID },
       body: JSON.stringify({ name: 'x', data: encrypted, isDefault: false }),
     });
   }
@@ -272,7 +303,7 @@ describe('/api/scenarios — 삭제된 사용자 부활 차단', () => {
   test('운영 모드에서 User 행이 없으면 GET이 401을 반환하고 사용자를 만들지 않는다', async () => {
     mockedFindUnique.mockResolvedValue(null);
 
-    const res = await GET(new Request('http://localhost/api/scenarios'));
+    const res = await GET(new Request('http://localhost/api/scenarios', { headers: { 'X-Expected-User-Id': USER_ID } }));
 
     expect(res.status).toBe(401);
     expect(mockedUserCreate).not.toHaveBeenCalled();
@@ -295,9 +326,89 @@ describe('/api/scenarios — 삭제된 사용자 부활 차단', () => {
     mockedFindUnique.mockResolvedValue(null);
     mockedUserCreate.mockResolvedValue({ id: USER_ID, e2eeEnabledAt: null, scenarios: [], simulationData: null } as never);
 
-    const res = await GET(new Request('http://localhost/api/scenarios'));
+    // 개발 모드 세션은 getAppSession이 dev-user-id로 고정 발급한다.
+    const res = await GET(new Request('http://localhost/api/scenarios', { headers: { 'X-Expected-User-Id': 'dev-user-id' } }));
 
     expect(res.status).toBe(200);
     expect(mockedUserCreate).toHaveBeenCalled();
+  });
+});
+
+// X-Expected-User-Id는 인증 수단이 아니다. 쿠키 세션 인증 직후, DB 조회·트랜잭션·
+// 개발 사용자 생성 전에 시작 계정과 인증 계정의 일치만 확인한다.
+describe('/api/scenarios — X-Expected-User-Id 계정 바인딩', () => {
+  const getReq = (...rest: [expected?: string]) => new Request('http://localhost/api/scenarios', {
+    headers: rest.length === 0 ? { 'X-Expected-User-Id': USER_ID } : rest[0] === undefined ? {} : { 'X-Expected-User-Id': rest[0] },
+  });
+  const postReq = (...rest: [expected?: string]) => new Request('http://localhost/api/scenarios', {
+    method: 'POST',
+    headers: rest.length === 0 ? { 'X-Expected-User-Id': USER_ID } : rest[0] === undefined ? {} : { 'X-Expected-User-Id': rest[0] },
+    body: JSON.stringify({ name: 'x', data: plain, isDefault: false }),
+  });
+  const expectNoDbWork = () => {
+    expect(mockedFindUnique).not.toHaveBeenCalled();
+    expect(mockedUserCreate).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(vi.mocked(prisma.scenario.create)).not.toHaveBeenCalled();
+    expect(vi.mocked(prisma.scenario.update)).not.toHaveBeenCalled();
+  };
+
+  test('GET: 세션이 없으면 헤더가 없어도 401이고 DB 조회가 없다', async () => {
+    mockedGetServerSession.mockResolvedValue(null as never);
+    const res = await GET(getReq(undefined));
+    expect(res.status).toBe(401);
+    expectNoDbWork();
+  });
+
+  test('POST: 세션이 없으면 헤더가 없어도 401이고 DB 조회·쓰기가 없다', async () => {
+    mockedGetServerSession.mockResolvedValue(null as never);
+    const res = await POST(postReq(undefined));
+    expect(res.status).toBe(401);
+    expectNoDbWork();
+  });
+
+  test('GET: 헤더가 없으면 428이고 DB 조회·트랜잭션·기본 생성이 없다', async () => {
+    stubUser([row('s1', plain)], null);
+    const res = await GET(getReq(undefined));
+    expect(res.status).toBe(428);
+    expectNoDbWork();
+  });
+
+  test('POST: 헤더가 없으면 428이고 DB 조회·트랜잭션·쓰기가 없다', async () => {
+    const res = await POST(postReq(undefined));
+    expect(res.status).toBe(428);
+    expectNoDbWork();
+  });
+
+  test('GET: A 헤더와 B 세션이 다르면 409이고 DB 조회·트랜잭션이 없다', async () => {
+    mockedGetServerSession.mockResolvedValue({ user: { id: 'user-b' } } as never);
+    stubUser([row('s1', plain)], null);
+    const res = await GET(getReq('user-a'));
+    expect(res.status).toBe(409);
+    expectNoDbWork();
+  });
+
+  test('POST: A 헤더와 B 세션이 다르면 409이고 DB 조회·쓰기가 없다', async () => {
+    mockedGetServerSession.mockResolvedValue({ user: { id: 'user-b' } } as never);
+    const res = await POST(postReq('user-a'));
+    expect(res.status).toBe(409);
+    expectNoDbWork();
+  });
+
+  test('GET: 헤더가 세션과 일치하면 기존 성공 경로를 따른다', async () => {
+    stubUser([row('s1', plain)], null);
+    const res = await GET(getReq());
+    expect(res.status).toBe(200);
+    expect((await res.json()).data).toHaveLength(1);
+  });
+
+  test('POST: 헤더가 세션과 일치하면 기존 성공 경로를 따른다', async () => {
+    mockedFindUnique.mockResolvedValue({ id: USER_ID, e2eeEnabledAt: null } as never);
+    vi.mocked(prisma.scenario.create).mockResolvedValue({
+      id: 's1', userId: USER_ID, name: 'x', isDefault: false,
+      data: JSON.stringify(plain), createdAt: new Date(0), updatedAt: new Date(0),
+    } as never);
+    const res = await POST(postReq());
+    expect(res.status).toBe(201);
   });
 });

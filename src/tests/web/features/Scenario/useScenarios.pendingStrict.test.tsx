@@ -24,6 +24,7 @@ vi.mock('@/infrastructure/storage/localStore', async (importOriginal) => {
 });
 
 import { useScenarios } from '@/web/features/Scenario/useScenarios';
+import type { RestoreKeyResult } from '@/web/features/Scenario/useScenarios';
 import { initialParams } from '@/infrastructure/storage/localStore';
 
 const USER_ID = 'user-1';
@@ -104,23 +105,66 @@ describe('pending reset: plaintext pendingLegacyData strict validation', () => {
     expect(nonGetCalls()).toEqual([]);
   });
 
-  test('complete original is read-only and keeps explicit 0 and empty arrays', async () => {
+  // 선임 결정으로 계약이 바뀌었다: 검증이 통과하는 완전한 원본도 pending에서는 표시하지
+  // 않는다(정규화·나이 갱신이 값을 바꿀 수 있음). 예전 "완전하면 읽기 전용 표시" 기대를
+  // 차단 기대(값 비노출·쓰기 없음)로 교체하되, 0과 빈 배열이 누락으로 오판되지 않았던
+  // 검증 강도는 loadError·시나리오 0·활성 없음으로 유지한다.
+  test('complete original with explicit 0 and empty arrays still blocks display', async () => {
     signedIn();
     const payload = { ...explicitZeros(), baseExchangeRate: 1234 };
     vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': { data: [], pendingLegacyData: payload, securityKeyResetPending: true } }));
     const writes = vi.spyOn(Storage.prototype, 'setItem');
     const { result } = renderHook(() => useScenarios());
     await waitFor(() => expect(result.current.isLoaded).toBe(true));
-    expect(result.current.loadError).toBeNull();
+    expect(result.current.loadError).toBeTruthy();
     expect(result.current.readOnly).toBe(true);
-    expect(result.current.activeParams.baseExchangeRate).toBe(1234);
-    expect(result.current.activeParams.userProfile.targetMonthlySpending).toBe(0);
-    expect(result.current.activeParams.userProfile.targetBequest).toBe(0);
-    expect(result.current.activeParams.nationalPension.expectedMonthlyAmount).toBe(0);
-    expect(result.current.activeParams.assets).toEqual([]);
-    expect(result.current.activeParams.privatePensions).toEqual([]);
+    expect(result.current.scenarios).toHaveLength(0);
+    expect(result.current.activeScenarioId).toBeNull();
+    // 폴백 initialParams가 아닌 payload 값이 새지 않는다.
+    expect(result.current.activeParams.baseExchangeRate).not.toBe(1234);
     expect(writes).not.toHaveBeenCalled();
     expect(nonGetCalls()).toEqual([]);
+  });
+});
+
+describe('pending reset: conservative block — no pending data is ever displayed or analysed', () => {
+  const { isaAccounts: _omitIsa, ...withoutIsa } = complete();
+  void _omitIsa;
+  test.each([
+    ['complete original', complete()],
+    ['explicit targetBequest=0', explicitZeros()],
+    ['ISA settings missing', withoutIsa],
+    ['future birthYear that would rewrite currentAge', { ...complete(), birthYear: 2099 }],
+    ['corrupt asset type', { ...complete(), assets: [{ ...complete().assets[0], type: 'crypto' }] }],
+    ['future expectancy beyond range', { ...complete(), userProfile: { ...complete().userProfile, expectancy: 999 } }],
+  ])('%s blocks with no scenario, no active params, no writes', async (_label, payload) => {
+    signedIn();
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': { data: [], pendingLegacyData: payload, securityKeyResetPending: true } }));
+    const writes = vi.spyOn(Storage.prototype, 'setItem');
+    const { result } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+    expect(result.current.readOnly).toBe(true);
+    expect(result.current.scenarios).toHaveLength(0);
+    expect(result.current.activeScenarioId).toBeNull();
+    expect(writes).not.toHaveBeenCalled();
+    expect(nonGetCalls()).toEqual([]);
+  });
+
+  test('pending list with a compare snapshot blocks every row, not just the active one', async () => {
+    signedIn();
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': {
+      data: [
+        { id: 's1', name: 'ok', isDefault: true, data: complete() },
+        { id: 's2', name: 'compare', data: complete() },
+      ],
+      compareScenarioIds: ['s2'],
+      securityKeyResetPending: true,
+    } }));
+    const { result } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+    expect(result.current.scenarios).toHaveLength(0);
+    expect(result.current.compareScenarioIds).toEqual([]);
+    expect(result.current.activeScenarioId).toBeNull();
   });
 });
 
@@ -188,7 +232,7 @@ describe('pending reset: load with an existing key (decryptAll)', () => {
     expect(nonGetCalls()).toEqual([]);
   });
 
-  test('decrypted complete original stays readable read-only', async () => {
+  test('decrypted complete original is blocked, not shown read-only', async () => {
     signedIn();
     localStorage.setItem(KEY_NAME, 'ABCDEF');
     decryptData.mockResolvedValue({ ...complete(), baseExchangeRate: 1234 });
@@ -196,12 +240,81 @@ describe('pending reset: load with an existing key (decryptAll)', () => {
       data: [{ id: 's1', name: 'x', isDefault: true, data: encrypted }],
       securityKeyResetPending: true,
     } }));
+    const writes = vi.spyOn(Storage.prototype, 'setItem');
     const { result } = renderHook(() => useScenarios());
     await waitFor(() => expect(result.current.isLoaded).toBe(true));
-    expect(result.current.loadError).toBeNull();
+    expect(result.current.loadError).toBeTruthy();
     expect(result.current.readOnly).toBe(true);
-    expect(result.current.activeParams.baseExchangeRate).toBe(1234);
+    expect(result.current.scenarios).toHaveLength(0);
+    expect(result.current.activeScenarioId).toBeNull();
+    expect(result.current.activeParams.baseExchangeRate).not.toBe(1234);
+    expect(decryptData).not.toHaveBeenCalled();
+    expect(writes).not.toHaveBeenCalled();
     expect(nonGetCalls()).toEqual([]);
+  });
+});
+
+describe('unknown reset status: handleRestoreKey must not store a key', () => {
+  // 정책 변경(선임 리뷰): securityKeyResetPending이 true가 아닌 경우에도 누락·유효하지 않은
+  // 값(상태 불명)은 정상 nonpending(false)으로 취급하지 않는다. 복호화 성공은 확인만 하고
+  // localStorage 키/백업 marker 저장은 하지 않으며, 결과는 'verified-blocked'로 구분한다.
+  test.each([
+    ['missing', undefined],
+    ['invalid string', 'yes'],
+    ['invalid number', 0],
+  ])('%s status verifies a decryptable key without storing it', async (_label, pending) => {
+    signedIn();
+    decryptData.mockResolvedValue(initialParams);
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': {
+      data: [{ id: 's1', name: 'x', isDefault: true, data: encrypted }],
+      e2eeEnabled: true,
+      ...(pending === undefined ? {} : { securityKeyResetPending: pending }),
+    } }));
+    const writes = vi.spyOn(Storage.prototype, 'setItem');
+    const { result } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.needsKeyRestore).toBe(true));
+    expect(result.current.readOnly).toBe(true);
+    let outcome: unknown;
+    await act(async () => { outcome = await result.current.handleRestoreKey('ABCDEF'); });
+    expect(outcome).toBe('verified-blocked');
+    expect(result.current.restoreError).toContain('보안키는 확인할 수 있지만');
+    expect(localStorage.getItem(KEY_NAME)).toBeNull();
+    expect(localStorage.getItem(`nextlife_e2ee_backed_up_${USER_ID}`)).toBeNull();
+    expect(result.current.localKey).toBeNull();
+    expect(result.current.needsKeyRestore).toBe(true);
+    expect(writes).not.toHaveBeenCalled();
+    expect(nonGetCalls()).toEqual([]);
+  });
+
+  test('unknown status with a wrong key is invalid, not verified', async () => {
+    signedIn();
+    decryptData.mockRejectedValue(new Error('bad key'));
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': {
+      data: [{ id: 's1', name: 'x', isDefault: true, data: encrypted }], e2eeEnabled: true,
+    } }));
+    const { result } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.needsKeyRestore).toBe(true));
+    let outcome: unknown;
+    await act(async () => { outcome = await result.current.handleRestoreKey('WRONG1'); });
+    expect(outcome).toBe('invalid');
+    expect(result.current.restoreError).toBe('보안키가 올바르지 않습니다.');
+    expect(localStorage.getItem(KEY_NAME)).toBeNull();
+  });
+
+  test('confirmed nonpending status keeps the existing successful save', async () => {
+    signedIn();
+    decryptData.mockResolvedValue(initialParams);
+    vi.stubGlobal('fetch', mockFetch({ '/api/scenarios': {
+      data: [{ id: 's1', name: 'x', isDefault: true, data: encrypted }],
+      e2eeEnabled: true, securityKeyResetPending: false,
+    } }));
+    const { result } = renderHook(() => useScenarios());
+    await waitFor(() => expect(result.current.needsKeyRestore).toBe(true));
+    let outcome: unknown;
+    await act(async () => { outcome = await result.current.handleRestoreKey('ABCDEF'); });
+    expect(outcome).toBe('restored');
+    expect(localStorage.getItem(KEY_NAME)).toBe('ABCDEF');
+    expect(localStorage.getItem(`nextlife_e2ee_backed_up_${USER_ID}`)).toBe('true');
   });
 });
 
@@ -224,9 +337,9 @@ describe('pending reset: handleRestoreKey encrypted pendingLegacyData', () => {
 
   test('decrypted empty userProfile does not unlock or write', async () => {
     const { result, writes } = await setupRealCrypto({ userProfile: {} });
-    let restored = true;
+    let restored: RestoreKeyResult = 'error';
     await act(async () => { restored = await result.current.handleRestoreKey('ABCDEF'); });
-    expect(restored).toBe(false);
+    expect(restored).toBe('verified-blocked');
     expect(result.current.scenarios).toHaveLength(0);
     expect(result.current.restoreError).toBeTruthy();
     expect(writes).not.toHaveBeenCalled();
@@ -235,22 +348,23 @@ describe('pending reset: handleRestoreKey encrypted pendingLegacyData', () => {
 
   test('decrypted age-only payload does not unlock', async () => {
     const { result, writes } = await setupRealCrypto({ userProfile: { currentAge: 40 } });
-    let restored = true;
+    let restored: RestoreKeyResult = 'error';
     await act(async () => { restored = await result.current.handleRestoreKey('ABCDEF'); });
-    expect(restored).toBe(false);
+    expect(restored).toBe('verified-blocked');
     expect(result.current.scenarios).toHaveLength(0);
     expect(writes).not.toHaveBeenCalled();
   });
 
-  test('decrypted complete original with explicit zeros unlocks read-only', async () => {
+  test('decrypted complete original with explicit zeros is verified but not unlocked, saved, or shown', async () => {
     const { result, writes } = await setupRealCrypto({ ...explicitZeros(), baseExchangeRate: 1234 });
-    let restored = false;
+    let restored: RestoreKeyResult = 'error';
     await act(async () => { restored = await result.current.handleRestoreKey('ABCDEF'); });
-    expect(restored).toBe(true);
-    expect(result.current.readOnly).toBe(true);
-    expect(result.current.activeParams.baseExchangeRate).toBe(1234);
-    expect(result.current.activeParams.userProfile.targetMonthlySpending).toBe(0);
-    expect(result.current.activeParams.assets).toEqual([]);
+    expect(restored).toBe('verified-blocked');
+    expect(result.current.restoreError).toContain('보안키는 확인할 수 있지만');
+    expect(result.current.scenarios).toHaveLength(0);
+    expect(result.current.activeScenarioId).toBeNull();
+    expect(result.current.activeParams.baseExchangeRate).not.toBe(1234);
+    expect(localStorage.getItem(KEY_NAME)).toBeNull();
     expect(writes).not.toHaveBeenCalled();
     expect(nonGetCalls()).toEqual([]);
   });

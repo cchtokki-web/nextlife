@@ -25,6 +25,8 @@ import { evaluateGoalConflict } from '../../core/evaluation/evaluateGoalConflict
 import { useMediaQuery } from '../../web/hooks/useBrowserEnvironment';
 import { initialParams } from '../../infrastructure/storage/localStore';
 import { ScenarioManager } from '../../web/features/Scenario/ScenarioManager';
+import { ConflictDraftRecovery } from '../../web/features/Scenario/ConflictDraftRecovery';
+import { UnsavedDraftExport } from '../../web/features/Scenario/UnsavedDraftExport';
 import { InvestmentBaselinePreview } from '../../web/features/Scenario/InvestmentBaselinePreview';
 import { applyCurrentQuotes } from '../../core/usecases/investmentTracking/applyCurrentQuotes';
 import { applyHistoricalEtfReturns } from '../../core/usecases/investmentTracking/applyHistoricalEtfReturns';
@@ -70,7 +72,7 @@ function stepGlyph(state: AnalysisStepState): { className: string; text: string 
 
 export default function Home() {
   const { theme, toggleTheme } = useTheme();
-  const { data: session } = useSession();
+  const { data: session, status: sessionStatus } = useSession();
   const scenarioState = useScenarios();
   const { 
     scenarios,
@@ -86,8 +88,19 @@ export default function Home() {
     saveStatus,
     lastSaved,
     loadError,
+    reloadPreservedUnsavedEdits,
+    reloadPreservedScenarioIds,
     readOnly,
     handleRetryLoad,
+    conflictDraft,
+    emptyServerUnsavedDraft,
+    readOnlyUnsavedDraft,
+    readOnlyUnsavedDraftSnapshots,
+    authLoadingUnsavedDrafts,
+    hasAuthLoadingIsolatedDrafts,
+    conflictReloadBlockedByUnsavedEdits,
+    conflictReloadBlockedByInFlightSave,
+    handleRetryLoadWithConfirmation,
     keyNotice,
     handleAcknowledgeKey,
     handleRetrySendKey,
@@ -100,6 +113,53 @@ export default function Home() {
   // 탈퇴 후 signOut으로 페이지를 떠날 때 미저장 경고가 뜨면, 사용자가 "머무르기"를 눌러
   // 이미 삭제된 계정 위에 남을 수 있다.
   const handleWithdraw = useWithdrawAccount({ onBeforeSignOut: disarmUnsavedGuard });
+
+  // 훅이 계정·세션 에폭으로 게이트한 초안만 내보낸다. 스냅샷이 있으면 전부를,
+  // 없으면 단일 readOnly 초안만 전달한다.
+  const readOnlyExportDrafts = readOnlyUnsavedDraftSnapshots?.length
+    ? readOnlyUnsavedDraftSnapshots
+    : readOnlyUnsavedDraft ? [readOnlyUnsavedDraft] : [];
+
+  // 인증 불확실 구간에 격리된 초안: 훅 필터(status authenticated + 동일 user +
+  // isLoaded)와 페이지 게이트를 함께 적용하고, 원 sessionEpoch별로만 묶어
+  // 서로 다른 에폭을 한 컴포넌트에 섞지 않는다. 기존 readOnly/empty 초안과
+  // 동일(userId·에폭·시나리오 내용)한 항목은 이미 출력되므로 다시 내지 않는다.
+  // 에폭을 재스탬프하지 않으며, 이 목록만으로 자동 복원/저장을 하지 않는다.
+  const draftFingerprint = (d: { userId: string; sessionEpoch: number; kind?: string; scenarios?: unknown; params?: unknown; generation?: number }): string =>
+    d.kind === 'conflict'
+      ? `${d.userId}\n${d.sessionEpoch}\nconflict\n${d.generation}\n${JSON.stringify(d.params)}`
+      : `${d.userId}\n${d.sessionEpoch}\n${JSON.stringify(d.scenarios)}`;
+  // 격리본이 메모리에만 남아 있을 때의 일반 경고: 소유자·내용을 밝히지 않으며
+  // 내보내기(현재 사용자에게만 노출)와 별개로, 다른 계정·로그아웃·불명에서도 보인다.
+  const isolatedDraftWarning = hasAuthLoadingIsolatedDrafts ? (
+    <div role="alert" style={{ maxWidth: '560px', fontSize: '0.95rem', lineHeight: 1.6, color: 'var(--foreground, #f8fafc)' }}>
+      저장되지 않은 초안이 이 탭의 메모리에만 남아 있을 수 있습니다. 페이지를 벗어나거나 새로고침하면
+      사라질 수 있으니, 필요하면 남는 동안에만 확인해 주세요.
+    </div>
+  ) : null;
+  const authLoadingDraftGroups: Array<{ key: string; drafts: typeof authLoadingUnsavedDrafts }> = (() => {
+    if (sessionStatus !== 'authenticated' || !isLoaded) return [];
+    const alreadyShown = new Set(
+      [...readOnlyExportDrafts, ...(emptyServerUnsavedDraft ? [emptyServerUnsavedDraft] : [])]
+        .map(draftFingerprint),
+    );
+    const groups = new Map<string, typeof authLoadingUnsavedDrafts>();
+    for (const draft of authLoadingUnsavedDrafts ?? []) {
+      if (alreadyShown.has(draftFingerprint(draft))) continue;
+      const key = `${draft.userId}\n${draft.sessionEpoch}`;
+      const group = groups.get(key) ?? [];
+      group.push(draft);
+      groups.set(key, group);
+    }
+    return [...groups.entries()].map(([key, drafts]) => ({ key, drafts }));
+  })();
+  const authLoadingExports = (
+    <>
+      {authLoadingDraftGroups.map(({ key, drafts }) => (
+        <UnsavedDraftExport key={key} drafts={drafts} />
+      ))}
+    </>
+  );
 
   const isPro = session?.user?.tier === 'pro' || isDevMode();
 
@@ -130,20 +190,44 @@ export default function Home() {
   // 시나리오에 남은 「분석함」 표시를 보고 저장된 params로 같은 계산을 다시 돌린다.
   const activeScenario = scenarios.find((scenario) => scenario.id === activeScenarioId) ?? null;
   const persistRestoredAnalysis = useCallback((scenarioId: string, params: SimulationParams) => {
+    if (reloadPreservedScenarioIds.includes(scenarioId)) return;
     setScenarioAnalyzed(scenarioId, true, params);
-  }, [setScenarioAnalyzed]);
+  }, [setScenarioAnalyzed, reloadPreservedScenarioIds]);
+  // 409 충돌 초안만 있고 저장 대상(activeScenarioId)이 없으면 편집은
+  // handleUpdateActiveParams에서 조용히 버려지므로, 분석 요청도 만들지 않는다.
+  const conflictDraftBlocksEditing = Boolean(conflictDraft && !activeScenarioId);
+  const emptyServerUnsavedDraftBlocks = Boolean(emptyServerUnsavedDraft);
+  const isEmptyServerDraftScenario = useCallback((id: string | null | undefined) => Boolean(id && emptyServerUnsavedDraft?.scenarios.some(s => s.id === id)), [emptyServerUnsavedDraft]);
+  // 재조회로 보존된 활성 시나리오: 서버가 바뀐지 비교하지 않았으므로 분석·분석
+  // 기록을 만들지 않는다. 로컬 편집은 화면에 보존되고 이탈 경고가 유지된다.
+  const activeReloadPreserved = Boolean(activeScenarioId && reloadPreservedScenarioIds.includes(activeScenarioId));
+  const isReloadPreservedScenario = useCallback((id: string | null | undefined) => Boolean(id && reloadPreservedScenarioIds.includes(id)), [reloadPreservedScenarioIds]);
   const { request: analysisRequest, setRequest: setAnalysisRequest } = useAnalysisRequest({
     isLoaded,
+    // 선임 결정(데이터 안전성 검증 전): readOnly면 scenarios 수와 무관하게 자동 복원·
+    // 분석 요청을 만들지 않는다. isLoaded만으로 세우면 차단된 값으로 엔진이 돈다.
+    // conflictDraftBlocksEditing도 같은 이유로 차단한다.
+    blocked: readOnly || conflictDraftBlocksEditing || emptyServerUnsavedDraftBlocks || activeReloadPreserved,
     activeScenarioId,
     analyzedAt: activeScenario?.analyzedAt ?? null,
     buildRequest: () => buildAnalysisRequest(activeParams),
     onRestore: persistRestoredAnalysis,
   });
+  // 직접 분석 호출(버튼·목표 변경안·비교 기준 적용·생성 직후)은 useAnalysisRequest의
+  // blocked를 거치지 않으므로, 여기서도 보존 시나리오를 막는다. 분석 기록
+  // (setScenarioAnalyzed)은 훅에서도 한 번 더 막는다.
+  const startAnalysis = useCallback((params: SimulationParams, scenarioId: string | null | undefined) => {
+    const targetId = scenarioId ?? activeScenarioId;
+    if (isReloadPreservedScenario(targetId)) return;
+    if (isEmptyServerDraftScenario(targetId)) return;
+    setAnalysisRequest(buildAnalysisRequest(params));
+    if (targetId) setScenarioAnalyzed(targetId, true, params);
+  }, [activeScenarioId, buildAnalysisRequest, isReloadPreservedScenario, isEmptyServerDraftScenario, setAnalysisRequest, setScenarioAnalyzed]);
 
   const goalChange = useAppliedGoalChange({
     activeParams, activeScenarioId,
     onChangeParams: handleUpdateActiveParams,
-    onReanalyze: (params) => setAnalysisRequest(buildAnalysisRequest(params)),
+    onReanalyze: (params) => { if (!activeReloadPreserved) setAnalysisRequest(buildAnalysisRequest(params)); },
   });
 
   // Dynamically update document body preset attribute for dynamic styling/glows
@@ -362,7 +446,9 @@ export default function Home() {
     }
   };
 
-  if (loadError) {
+  // loadError가 있어도 readOnly면 아래 읽기 전용 안내가 우선이다 — pending 원본 차단
+  // 문구는 훅이 loadError로도 싣지만, 사용자에게 보여줄 화면은 키 복구 안내 하나여야 한다.
+  if (loadError && !readOnly) {
     return (
       <div style={{
         display: 'flex',
@@ -382,6 +468,22 @@ export default function Home() {
         <p style={{ color: 'var(--foreground-muted, #94a3b8)', maxWidth: '400px', margin: 0, fontSize: '0.9rem', lineHeight: 1.5 }}>
           {loadError}
         </p>
+        {readOnlyExportDrafts.length > 0 && (
+          <UnsavedDraftExport drafts={readOnlyExportDrafts} />
+        )}
+        {emptyServerUnsavedDraft && (
+          <UnsavedDraftExport drafts={[emptyServerUnsavedDraft]} />
+        )}
+        {isolatedDraftWarning}
+        {authLoadingExports}
+        {conflictDraft && (
+          <ConflictDraftRecovery
+            conflictDraft={conflictDraft}
+            hasUnsavedEdits={conflictReloadBlockedByUnsavedEdits}
+            hasInFlightSave={conflictReloadBlockedByInFlightSave}
+            onDiscardConfirmed={(confirmed, confirmedDraft) => handleRetryLoadWithConfirmation(confirmed, confirmedDraft)}
+          />
+        )}
         <button
           onClick={handleRetryLoad}
           style={{
@@ -405,13 +507,34 @@ export default function Home() {
   }
 
   if (!isLoaded) {
-    return <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100vh', color: 'var(--foreground-muted)' }}>시뮬레이션 엔진을 준비하고 있습니다...</div>;
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', height: '100vh', color: 'var(--foreground-muted)', gap: '1.5rem', padding: '2rem' }}>
+        <div>시뮬레이션 엔진을 준비하고 있습니다...</div>
+        {readOnlyExportDrafts.length > 0 && (
+          <UnsavedDraftExport drafts={readOnlyExportDrafts} />
+        )}
+        {emptyServerUnsavedDraft && (
+          <UnsavedDraftExport drafts={[emptyServerUnsavedDraft]} />
+        )}
+        {/* 게이트(!isLoaded) 때문에 authLoadingExports는 비어 있다. */}
+        {isolatedDraftWarning}
+        {authLoadingExports}
+        {conflictDraft && (
+          <ConflictDraftRecovery
+            conflictDraft={conflictDraft}
+            hasUnsavedEdits={conflictReloadBlockedByUnsavedEdits}
+            hasInFlightSave={conflictReloadBlockedByInFlightSave}
+            onDiscardConfirmed={(confirmed, confirmedDraft) => handleRetryLoadWithConfirmation(confirmed, confirmedDraft)}
+          />
+        )}
+      </div>
+    );
   }
 
-  // 읽기 전용(보안키 재설정 대기 등)인데 표시할 시나리오가 없다 — 유효하지 않은 원본을
-  // 차단한 뒤이거나 복구 대기 상태다. activeParams의 initialParams 폴백을 입력 패널과
-  // 분석에 흘려보내지 않고, 키 복구 안내만 보여준다.
-  if (readOnly && scenarios.length === 0) {
+  // 읽기 전용(보안키 재설정 대기 등)은 scenarios 수와 무관하게 분석·입력 화면을 표시하지
+  // 않는다(선임 결정: 데이터 안전성 검증 전까지 항상 차단). activeParams의 initialParams
+  // 폴백을 입력 패널과 분석에 흘려보내지 않고, 키 복구 안내만 보여준다.
+  if (readOnly) {
     return (
       <div style={{
         display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center',
@@ -422,8 +545,27 @@ export default function Home() {
           저장된 계획을 표시할 수 없습니다.
         </div>
         <p style={{ color: 'var(--foreground-muted, #94a3b8)', maxWidth: '400px', margin: 0, fontSize: '0.9rem', lineHeight: 1.5 }}>
-          보안키 초기화가 보류 중이거나 계정 상태를 확인할 수 없어 읽기 전용입니다. 확인되지 않은 값으로 계획을 표시하지 않으므로, 기존 보안키로 복구해 주세요.
+          {loadError && !/보류|확인할 수 없/.test(loadError)
+            ? '시나리오를 불러오지 못해 계정 상태를 확인할 수 없어 읽기 전용입니다.'
+            : '보안키 초기화가 보류 중이거나 계정 상태를 확인할 수 없어 읽기 전용입니다.'}
+          확인되지 않은 값으로 계획을 표시하지 않으므로, 기존 보안키로 복구해 주세요.
         </p>
+        {readOnlyExportDrafts.length > 0 && (
+          <UnsavedDraftExport drafts={readOnlyExportDrafts} />
+        )}
+        {emptyServerUnsavedDraft && (
+          <UnsavedDraftExport drafts={[emptyServerUnsavedDraft]} />
+        )}
+        {isolatedDraftWarning}
+        {authLoadingExports}
+        {conflictDraft && (
+          <ConflictDraftRecovery
+            conflictDraft={conflictDraft}
+            hasUnsavedEdits={conflictReloadBlockedByUnsavedEdits}
+            hasInFlightSave={conflictReloadBlockedByInFlightSave}
+            onDiscardConfirmed={(confirmed, confirmedDraft) => handleRetryLoadWithConfirmation(confirmed, confirmedDraft)}
+          />
+        )}
         {!isDevMode() && (
           <E2eeKeyManager
             keyNotice={keyNotice}
@@ -434,6 +576,7 @@ export default function Home() {
             restoreError={restoreError}
             onResetScenarios={handleResetAndReissueKey}
             restoreUnverifiable={restoreUnverifiable}
+            readOnly={readOnly}
           />
         )}
         <button
@@ -445,6 +588,68 @@ export default function Home() {
         >
           다시 시도
         </button>
+      </div>
+    );
+  }
+
+  // 위 조기 반환들을 지난 뒤에만 도달한다: loadError 없음, isLoaded, readOnly 아님.
+  // 충돌 초안이 있는데 저장 대상(activeScenarioId)이 없으면 일반 편집 UI를 보여주면
+  // 변경이 handleUpdateActiveParams에서 버려진다. 활성 시나리오가 있는 경우의 미저장
+  // 편집은 별도 작업이므로 여기서 건드리지 않는다. 다운로드·명시 확인 폐기 재조회만 허용한다.
+  if (conflictDraft && !activeScenarioId) {
+    return (
+      <div style={{
+        display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center',
+        minHeight: '100vh', color: 'var(--foreground, #f8fafc)', backgroundColor: 'var(--background, #0b0f19)',
+        gap: '1.5rem', padding: '2rem', textAlign: 'center',
+      }}>
+        <div role="alert" style={{ maxWidth: '560px', fontSize: '1.1rem', fontWeight: 600, lineHeight: 1.6 }}>
+          서버에 저장할 시나리오가 아직 없어 편집과 분석을 일시 중단했습니다. 기본 시나리오가 이미 있어
+          새 시나리오를 만들지 못했고, 저장 대상이 없는 상태에서 편집하면 변경이 버려집니다.
+        </div>
+        {readOnlyExportDrafts.length > 0 && (
+          <UnsavedDraftExport drafts={readOnlyExportDrafts} />
+        )}
+        {emptyServerUnsavedDraft && (
+          <UnsavedDraftExport drafts={[emptyServerUnsavedDraft]} />
+        )}
+        {isolatedDraftWarning}
+        {authLoadingExports}
+        <ConflictDraftRecovery
+          conflictDraft={conflictDraft}
+          hasUnsavedEdits={conflictReloadBlockedByUnsavedEdits}
+          hasInFlightSave={conflictReloadBlockedByInFlightSave}
+          onDiscardConfirmed={(confirmed, confirmedDraft) => handleRetryLoadWithConfirmation(confirmed, confirmedDraft)}
+        />
+      </div>
+    );
+  }
+
+  // 서버가 비어 있는데 로컬에 미저장 편집이 남아 있으면(다른 기기 삭제 등) 편집·분석을
+  // 중단하고 세션 메모리 초안만 보존한다. 서버에 쓰지 않으며, 사용자 확인만으로
+  // 덮어쓰거나 기존 server id를 재생성하는 버튼도 두지 않는다.
+  if (emptyServerUnsavedDraft) {
+    return (
+      <div style={{
+        display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center',
+        minHeight: '100vh', color: 'var(--foreground, #f8fafc)', backgroundColor: 'var(--background, #0b0f19)',
+        gap: '1.5rem', padding: '2rem', textAlign: 'center',
+      }}>
+        <div role="alert" style={{ maxWidth: '640px', fontSize: '1.1rem', fontWeight: 600, lineHeight: 1.7 }}>
+          서버가 비어 있고, 아직 저장되지 않은 로컬 편집이 있습니다. 저장되지 않은 편집이
+          있는 시나리오를 이 탭의 메모리에만 별도 초안으로 보존했습니다. 기본 시나리오를
+          새로 만들거나 서버에 자동 저장하지 않았으며, 편집과 분석은 중단되어 있습니다.
+        </div>
+        <p style={{ maxWidth: '640px', margin: 0, fontSize: '0.9rem', lineHeight: 1.6, color: 'var(--foreground-muted, #94a3b8)' }}>
+          이 초안은 서버나 브라우저 저장소에 쓰이지 않았습니다. 새로고침하거나 계정을 바꾸면
+          사라질 수 있습니다. 페이지를 벗어나기 전에 저장되지 않은 편집을 확인해 주세요.
+        </p>
+        {readOnlyExportDrafts.length > 0 && (
+          <UnsavedDraftExport drafts={readOnlyExportDrafts} />
+        )}
+        <UnsavedDraftExport drafts={[emptyServerUnsavedDraft]} />
+        {isolatedDraftWarning}
+        {authLoadingExports}
       </div>
     );
   }
@@ -464,7 +669,21 @@ export default function Home() {
     const canReanalyze = !analysisIsCurrent || analysisFailed;
     return (
     <main className={styles.main}>
+      {/* 409 충돌 초안은 본문과 loadError/!isLoaded/readOnly 조기 반환 화면 모두에서
+          다운로드·명시 확인 폐기로 이어지도록 표시한다. */}
+      <ConflictDraftRecovery
+        conflictDraft={conflictDraft}
+        hasUnsavedEdits={conflictReloadBlockedByUnsavedEdits}
+        hasInFlightSave={conflictReloadBlockedByInFlightSave}
+        onDiscardConfirmed={(confirmed, confirmedDraft) => handleRetryLoadWithConfirmation(confirmed, confirmedDraft)}
+      />
+      {readOnlyExportDrafts.length > 0 && (
+        <UnsavedDraftExport drafts={readOnlyExportDrafts} />
+      )}
+      {isolatedDraftWarning}
+      {authLoadingExports}
       {readOnly && <div role="alert" style={{ padding: '1rem', background: '#7f1d1d', color: 'white' }}>보안키 초기화가 보류 중이거나 계정 상태를 확인할 수 없어 읽기 전용입니다. 변경 및 자동 저장은 중단되어 있습니다. 새 보안키 발급과 초기화도 일시 중단되었습니다. 암호화된 데이터는 기존 보안키가 있어야 열 수 있으니 키를 보관해 주세요.</div>}
+      {reloadPreservedUnsavedEdits && <div role="status" style={{ padding: '1rem', background: '#713f12', color: 'white' }}>재조회 중 저장되지 않은 편집이 있어, 서버 값이 바뀔 수 있는지 비교하지 않고 화면에 있던 값을 로컬에만 유지했습니다. 이 값은 서버에 저장되었는지 확인되지 않았으며, 자동 저장과 분석(분석 시작·백그라운드 복원 포함)이 중단되어 있습니다. 서버 값을 확인하기 전까지 페이지를 벗어나지 마세요.</div>}
       <Header
         saveStatus={saveStatus}
         isSaving={isSaving}
@@ -638,6 +857,7 @@ export default function Home() {
           restoreError={restoreError}
           onResetScenarios={handleResetAndReissueKey}
           restoreUnverifiable={restoreUnverifiable}
+          readOnly={readOnly}
         />
       )}
 
@@ -692,8 +912,7 @@ export default function Home() {
                 onScenarioCreated={(createdScenario) => {
                   // 생성 API가 성공해 실제 활성 시나리오가 된 뒤에만 분석한다.
                   // 생성 전 activeParams를 사용하면 원본 시나리오를 다시 분석할 수 있다.
-                  setAnalysisRequest(buildAnalysisRequest(createdScenario.data));
-                  setScenarioAnalyzed(createdScenario.id, true, createdScenario.data);
+                  startAnalysis(createdScenario.data, createdScenario.id);
                   if (isNarrowScreen) setIsSidebarOpen(false);
                 }}
               />
@@ -720,8 +939,7 @@ export default function Home() {
                       if (prices.appliedCount === 0 && history.appliedCount === 0 && updated.appliedCount === 0) return;
                       handleUpdateActiveParams(updated.params);
                       if ((analysisIsCurrent || sameAnalysisInputs(analysisRequest?.params, activeParams)) && activeScenarioId) {
-                        setAnalysisRequest(buildAnalysisRequest(updated.params));
-                        setScenarioAnalyzed(activeScenarioId, true, updated.params);
+                        startAnalysis(updated.params, activeScenarioId);
                       }
                     }} />
                 )}
@@ -735,10 +953,8 @@ export default function Home() {
                   // 모두 쥔 이곳에서만 할 수 있다(추천 검증 실패는 예외 — canReanalyze 주석).
                   analysisIsCurrent={!canReanalyze}
                   onStartAnalysis={() => {
-                    setAnalysisRequest(buildAnalysisRequest(activeParams));
-                    // 이 시나리오를 분석했다는 사실만 남긴다. 결과는 저장하지 않는다 —
-                    // 다음 접속에서 같은 params로 다시 계산해 이 화면을 세운다.
-                    if (activeScenarioId) setScenarioAnalyzed(activeScenarioId, true, activeParams);
+                    if (activeReloadPreserved) return;
+                    startAnalysis(activeParams, activeScenarioId);
                     if (isNarrowScreen) setIsSidebarOpen(false);
                   }}
                 />
