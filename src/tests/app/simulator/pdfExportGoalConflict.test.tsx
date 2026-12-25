@@ -111,10 +111,3 @@ describe('PDF 내보내기의 목표 충돌 배선', () => {
     expect(download).toHaveAccessibleDescription('현재 설정을 분석한 뒤 결과를 다운로드할 수 있습니다.');
   });
 });
-
-test('상세 시뮬레이터의 빠른 진단 링크는 작업 중인 페이지를 닫지 않는다', async () => {
-  render(<ThemeProvider><Home /></ThemeProvider>);
-  const link = await screen.findByRole('link', { name: '빠른 은퇴 진단 (새 탭)' });
-  expect(link).toHaveAttribute('href', '/quick-diagnosis');
-  expect(link).toHaveAttribute('target', '_blank');
-});

@@ -10,14 +10,12 @@ describe('proxy matcher', () => {
     url,
   });
 
-  test.each(['/simulator', '/admin', '/settings/profile', '/quick-diagnosis/settings', '/quick-diagnosis-admin'])('%s는 인증 Proxy를 통과한다', (url) => {
+  test.each(['/simulator', '/admin', '/settings/profile', '/quick-diagnosis', '/quick-diagnosis/', '/quick-diagnosis/settings', '/quick-diagnosis-admin'])('%s는 인증 Proxy를 통과한다', (url) => {
     expect(matches(url)).toBe(true);
   });
 
   test.each([
     '/',
-    '/quick-diagnosis',
-    '/quick-diagnosis/',
     '/login',
     '/register',
     '/api/auth/session',
