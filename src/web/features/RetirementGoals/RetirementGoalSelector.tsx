@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useId, useRef } from 'react';
 import { ArrowDown, ArrowUp, Check, Target } from 'lucide-react';
 import {
   MAX_RETIREMENT_GOALS,
@@ -47,6 +47,7 @@ interface RetirementGoalSelectorProps {
 export function RetirementGoalSelector({
   goals, displayCurrency, retirementAge, targetMonthlySpending, targetBequest, focusGoal, onChange,
 }: RetirementGoalSelectorProps) {
+  const selectorId = useId();
   const selected = normalizeRetirementGoals(goals);
   const selectedTypes = new Set(selected.map((goal) => goal.type));
   const atLimit = selected.length >= MAX_RETIREMENT_GOALS;
@@ -193,11 +194,16 @@ export function RetirementGoalSelector({
         {RETIREMENT_GOAL_CATALOG.map((definition) => {
           const isSelected = selectedTypes.has(definition.type);
           const disabled = !isSelected && atLimit;
+          const isUnscored = !isQuantitativelyJudgedGoal(definition.type)
+            && !hasGoalScoreFormula(definition.type);
+          const optionId = `${selectorId}-${definition.type}`;
           return (
             <button
               key={definition.type}
               type="button"
               aria-pressed={isSelected}
+              aria-labelledby={isUnscored ? `${optionId}-label` : undefined}
+              aria-describedby={isUnscored ? `${optionId}-description ${optionId}-assessment` : undefined}
               disabled={disabled}
               onClick={() => toggleGoal(definition.type)}
               className={`min-h-24 rounded-xl border p-3 text-left transition ${
@@ -207,16 +213,23 @@ export function RetirementGoalSelector({
               } disabled:cursor-not-allowed disabled:opacity-40`}
             >
               <span className="flex items-start justify-between gap-2">
-                <span className="text-sm font-bold break-keep text-foreground">{definition.label}</span>
+                <span id={isUnscored ? `${optionId}-label` : undefined} className="text-sm font-bold break-keep text-foreground">
+                  {definition.label}
+                </span>
                 <span className={`flex size-5 shrink-0 items-center justify-center rounded-full border ${
                   isSelected ? 'border-primary bg-primary text-white' : 'border-card-border'
                 }`} aria-hidden="true">
                   {isSelected && <Check size={13} />}
                 </span>
               </span>
-              <span className="mt-1.5 block text-xs leading-relaxed break-keep text-foreground-muted">
+              <span id={isUnscored ? `${optionId}-description` : undefined} className="mt-1.5 block text-xs leading-relaxed break-keep text-foreground-muted">
                 {definition.description}
               </span>
+              {isUnscored && (
+                <span id={`${optionId}-assessment`} className="mt-1.5 block text-xs font-semibold leading-relaxed break-keep text-foreground">
+                  선택해도 점수와 정량 판정에 반영되지 않아요.
+                </span>
+              )}
             </button>
           );
         })}
@@ -344,35 +357,12 @@ export function RetirementGoalSelector({
                       </span>
                     </label>
                   )}
-                  {/* 제안 금액은 참고값으로 표시한다. 사용자가 목표값을 직접 입력하고 마쳐야
-                      확정된다(commitTargetEdit). */}
-                  {suggestedValue !== undefined && (
-                    <div className="flex flex-col gap-2 rounded-lg border border-card-border bg-black/20 p-2.5">
-                      {goal.constraintType === 'HARD' && (
-                        <p className="text-xs font-bold leading-relaxed text-foreground">
-                          {isSpendingGoalType(goal.type)
-                            ? '반드시 지킬 최소 생활비를 확인해 주세요.'
-                            : '반드시 남길 최소 자산을 확인해 주세요.'}
-                        </p>
-                      )}
-                      {/* 입력창에 표시된 참고 금액을 함께 보여 준다. */}
-                      <p className="text-sm font-bold text-foreground">
-                        {isSpendingGoalType(goal.type) && '월 '}
-                        {suggestedValue.toLocaleString()}{unitLabel}
-                      </p>
-                      <div className="flex flex-wrap gap-2">
-                        {definition.target && (
-                          <button
-                            type="button"
-                            aria-label={`${definition.label} 목표 금액 수정`}
-                            onClick={() => focusTargetInput(goal.type)}
-                            className="rounded-lg border border-card-border px-3 py-1.5 text-xs font-semibold text-foreground-muted transition hover:border-primary/50"
-                          >
-                            금액 수정
-                          </button>
-                        )}
-                      </div>
-                    </div>
+                  {suggestedValue !== undefined && goal.constraintType === 'HARD' && (
+                    <p className="text-xs font-bold leading-relaxed text-foreground">
+                      {isSpendingGoalType(goal.type)
+                        ? '반드시 지킬 최소 생활비를 확인해 주세요.'
+                        : '반드시 남길 최소 자산을 확인해 주세요.'}
+                    </p>
                   )}
                   <label className="flex flex-col gap-1 text-xs font-semibold text-foreground-muted">
                     조건 강도

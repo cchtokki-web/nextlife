@@ -1,6 +1,7 @@
-import { describe, test, expect, vi } from 'vitest';
+import { afterEach, describe, test, expect, vi } from 'vitest';
 import { initialParams } from '@/infrastructure/storage/localStore';
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { act, render, screen, fireEvent, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { DashboardSection } from '@/web/features/Dashboard/DashboardSection';
 import {
   CompleteWithdrawalPlan,
@@ -112,20 +113,121 @@ const planFact = (label: string): string =>
   within(screen.getByLabelText('현재 계획')).getByText(label).closest('div')!
     .querySelector('dd')!.textContent!;
 
+describe('DashboardSection - 은퇴 1년 연기 미리보기', () => {
+  class PreviewWorker {
+    static last: PreviewWorker | undefined;
+    onmessage: ((event: MessageEvent) => void) | null = null;
+    postMessage = vi.fn();
+    terminate = vi.fn();
+    constructor() { PreviewWorker.last = this; }
+  }
+
+  afterEach(() => {
+    PreviewWorker.last = undefined;
+    vi.unstubAllGlobals();
+  });
+
+  test('현재 진단에서 요청할 때만 연기안을 나란히 표시하고 원본에 적용하지 않는다', () => {
+    vi.stubGlobal('Worker', PreviewWorker);
+    const apply = vi.fn();
+    const before = structuredClone(params);
+    render(<DashboardSection params={params} result={{ ...result, calculatedTargetSpending: 2_500_000 }}
+      goalChangeParams={params} onApplyGoalChange={apply} onUndoGoalChange={vi.fn()} onConfirmGoalChange={vi.fn()} />);
+    const diagnosis = within(screen.getByRole('region', { name: '현재 계획 분석' }));
+    const summary = within(diagnosis.getByRole('table', { name: '월 생활비 비교' }));
+    expect(summary.getByRole('row', { name: '목표 월 생활비 300만원' })).toBeInTheDocument();
+    expect(summary.getByRole('row', { name: '계산상 지속 가능액 250만원' })).toBeInTheDocument();
+    expect(summary.getByRole('row', { name: '목표와의 차이 50만원 부족' })).toBeInTheDocument();
+    expect(PreviewWorker.last).toBeUndefined();
+
+    fireEvent.click(diagnosis.getByRole('button', { name: '1년 더 일하면?' }));
+    expect(diagnosis.getByRole('status')).toHaveTextContent('비교 계산 중');
+    act(() => PreviewWorker.last?.onmessage?.({ data: { kind: 'done', sustainableMonthly: 3_400_000 } } as MessageEvent));
+    expect(summary.getByRole('columnheader', { name: '1년 연기' })).toBeInTheDocument();
+    expect(summary.getByRole('row', { name: '은퇴 나이 60세 61세' })).toBeInTheDocument();
+    expect(summary.getByRole('row', { name: '목표 월 생활비 300만원 300만원' })).toBeInTheDocument();
+    expect(summary.getByRole('row', { name: '계산상 지속 가능액 250만원 340만원' })).toBeInTheDocument();
+    expect(summary.getByRole('row', { name: '목표와의 차이 50만원 부족 40만원 여유' })).toBeInTheDocument();
+    expect(diagnosis.getByText(/설정된 은퇴 전 납입은 연기한 기간에도 계속 반영됩니다/)).toBeInTheDocument();
+    expect(diagnosis.queryByText(/추가 근로소득을 가정하지 않으며/)).not.toBeInTheDocument();
+    expect(diagnosis.getByText(/원본 계획은 수정하거나 저장하지 않습니다/)).toBeInTheDocument();
+    expect(apply).not.toHaveBeenCalled();
+    expect(params).toEqual(before);
+  });
+
+  test('기대수명 전 마지막 은퇴 나이에서는 연기를 막고 이유를 표시한다', () => {
+    vi.stubGlobal('Worker', PreviewWorker);
+    const atLimit = { ...params, userProfile: { ...params.userProfile, retirementAge: 89 } };
+    render(<DashboardSection params={atLimit} result={{ ...result, calculatedTargetSpending: 2_500_000 }} />);
+    expect(screen.getByRole('button', { name: '1년 더 일하면?' })).toBeDisabled();
+    expect(screen.getByText('은퇴 나이는 기대수명보다 낮아야 하므로 1년 연기할 수 없습니다.')).toBeInTheDocument();
+    expect(PreviewWorker.last).toBeUndefined();
+  });
+
+  test('이미 지난 은퇴 나이는 1년 더 일하는 비교로 제시하지 않는다', () => {
+    vi.stubGlobal('Worker', PreviewWorker);
+    const retired = { ...params, userProfile: { ...params.userProfile, currentAge: 65, retirementAge: 60 } };
+    render(<DashboardSection params={retired} result={{ ...result, calculatedTargetSpending: 2_500_000 }} />);
+    expect(screen.getByRole('button', { name: '1년 더 일하면?' })).toBeDisabled();
+    expect(screen.getByText('이미 지난 은퇴 나이는 1년 연기해 비교할 수 없습니다.')).toBeInTheDocument();
+    expect(PreviewWorker.last).toBeUndefined();
+  });
+
+  test('작업자 오류를 알리고 다시 계산할 수 있다', () => {
+    vi.stubGlobal('Worker', PreviewWorker);
+    render(<DashboardSection params={params} result={{ ...result, calculatedTargetSpending: 2_500_000 }} />);
+    fireEvent.click(screen.getByRole('button', { name: '1년 더 일하면?' }));
+    const failed = PreviewWorker.last!;
+    act(() => failed.onmessage?.({ data: { kind: 'error' } } as MessageEvent));
+    expect(failed.terminate).toHaveBeenCalledOnce();
+    expect(screen.getByRole('alert')).toHaveTextContent('비교 계산을 완료하지 못했습니다');
+    fireEvent.click(screen.getByRole('button', { name: '비교 다시 계산' }));
+    expect(PreviewWorker.last).not.toBe(failed);
+    expect(screen.getByRole('status')).toHaveTextContent('비교 계산 중');
+  });
+
+  test('입력이 바뀌면 진행 중인 비교를 폐기하고 늦은 응답을 무시한다', () => {
+    vi.stubGlobal('Worker', PreviewWorker);
+    const current = { ...result, calculatedTargetSpending: 2_500_000 };
+    const { rerender } = render(<DashboardSection params={params} result={current} />);
+    fireEvent.click(screen.getByRole('button', { name: '1년 더 일하면?' }));
+    const old = PreviewWorker.last!;
+    rerender(<DashboardSection params={{ ...params, userProfile: { ...params.userProfile, retirementAge: 61 } }} result={current} />);
+    expect(old.terminate).toHaveBeenCalledOnce();
+    act(() => old.onmessage?.({ data: { kind: 'done', sustainableMonthly: 3_400_000 } } as MessageEvent));
+    expect(screen.queryByRole('columnheader', { name: '1년 연기' })).not.toBeInTheDocument();
+  });
+
+  test('입력이 같은 다른 시나리오로 전환하면 이전 비교 요청을 폐기한다', () => {
+    vi.stubGlobal('Worker', PreviewWorker);
+    const current = { ...result, calculatedTargetSpending: 2_500_000 };
+    const { rerender } = render(<DashboardSection scenarioId="first" params={params} result={current} />);
+    fireEvent.click(screen.getByRole('button', { name: '1년 더 일하면?' }));
+    const old = PreviewWorker.last!;
+
+    rerender(<DashboardSection scenarioId="second" params={params} result={current} />);
+    expect(old.terminate).toHaveBeenCalledOnce();
+    expect(screen.queryByText('비교 계산 중…')).not.toBeInTheDocument();
+    act(() => old.onmessage?.({ data: { kind: 'done', sustainableMonthly: 3_400_000 } } as MessageEvent));
+    expect(screen.queryByRole('columnheader', { name: '1년 연기' })).not.toBeInTheDocument();
+  });
+});
+
 describe('DashboardSection - IA 순서', () => {
-  test('진단 → 추천 → 계획의 근거 3단으로 렌더링된다', () => {
+  test('현재 계획 분석을 표시하고 자동 추천 영역은 표시하지 않는다', () => {
     const { container } = render(
       <DashboardSection params={params} result={result} recommendation={recommendation} />
     );
 
-    const text = container.textContent ?? '';
-    const diagnosisIdx = text.indexOf('현재 계획 진단');
-    const recommendIdx = text.indexOf('NextLife 추천');
-    const evidenceIdx = text.indexOf('계획의 근거');
-
-    expect(diagnosisIdx).toBeGreaterThanOrEqual(0);
-    expect(recommendIdx).toBeGreaterThan(diagnosisIdx);
-    expect(evidenceIdx).toBeGreaterThan(recommendIdx);
+    expect(screen.queryByRole('heading', { name: '현재 계획 진단' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'NextLife 추천' })).not.toBeInTheDocument();
+    expect(screen.queryByText('나는 지금 괜찮은지, 무엇이 가장 취약한지부터 확인하세요.'))
+      .not.toBeInTheDocument();
+    expect(screen.queryByText('목표에 가장 가까운 최종 전략과 현재 계획에서 바뀌는 점만 비교합니다.'))
+      .not.toBeInTheDocument();
+    expect(screen.getByLabelText('현재 계획 분석')).toBeInTheDocument();
+    expect(container.querySelector('section[aria-label="NextLife 추천"]')).toBeNull();
+    expect(container.textContent).toContain('계획의 근거');
   });
 
   test('「계획의 근거」 안은 자산 흐름 → 시장 변동 검증 → 계획 상세 수치 순이다', () => {
@@ -143,26 +245,12 @@ describe('DashboardSection - IA 순서', () => {
     expect(detailIdx).toBeGreaterThan(riskIdx);
   });
 
-  // **「그래서 지금 무엇을 하면 되지?」는 접기 뒤에 두지 않는다.**
-  //
-  // 「무엇부터 바꿔야 하나」와 「실행 로드맵」은 그 질문에 답하는 유일한 자리인데, 예전에는
-  // 「계획의 근거」 <details> 안 마지막 그룹이라 접기를 펴야 닿았다. 근거는 판정을 뒷받침하는
-  // «자료»이지 «할 일»이 아니다.
-  test('실행 시점은 접기 밖, 추천과 근거 사이에 있다', () => {
+  test('무엇부터 바꿔야 하나 섹션을 표시하지 않는다', () => {
     const { container } = render(
       <DashboardSection params={params} result={result} recommendation={recommendation} />
     );
-
-    const text = container.textContent ?? '';
-    const recommendIdx = text.indexOf('NextLife 추천');
-    const actionIdx = text.indexOf('실행 시점');
-    const evidenceIdx = text.indexOf('계획의 근거');
-
-    expect(actionIdx).toBeGreaterThan(recommendIdx);
-    expect(evidenceIdx).toBeGreaterThan(actionIdx);
-
-    // 자리만이 아니라 «접힘 밖»인지도 본다. 순서만 보면 <details> 안 첫 줄로 옮겨도 통과한다.
-    expect(container.querySelector('details')!.textContent).not.toContain('실행 로드맵');
+    expect(container.textContent).not.toContain('무엇부터 바꿔야 하나');
+    expect(container.textContent).toContain('실행 로드맵');
   });
 
   // 「결과 요약」은 진단 카드가 이미 말한 판정·확률·목표 생활비·기말자산을 다른 이름으로 다시
@@ -217,28 +305,25 @@ describe('DashboardSection - IA 순서', () => {
     expect(within(diagnosis).getByText(/기준 시나리오에서는/)).toBeInTheDocument();
   });
 
-  // 레버가 로드맵보다 앞이다. 매도 순서·인출 개시 나이는 이 계획에서 다섯 번째로 중요한
-  // 레버인데 예전에는 그것이 실행 계획의 첫 카드였다(computeKeyLevers 주석).
-  test('실행 로드맵은 「무엇부터 바꿔야 하나」 다음에 온다', () => {
+  test('진단 섹션을 제거해도 실행 로드맵을 표시한다', () => {
     const { container } = render(
       <DashboardSection params={params} result={result} recommendation={recommendation} />
     );
     const text = container.textContent ?? '';
-    const leversIdx = text.indexOf('무엇부터 바꿔야 하나');
-    const roadmapIdx = text.indexOf('실행 로드맵');
-
-    expect(leversIdx).toBeGreaterThanOrEqual(0);
-    expect(roadmapIdx).toBeGreaterThan(leversIdx);
+    expect(text).not.toContain('무엇부터 바꿔야 하나');
+    expect(text).toContain('실행 로드맵');
   });
 
   // 「계획의 근거」를 한 번 여는 것으로 끝나야 한다. 예전에는 세금 표 하나를 보는 데
   // <details> → 그룹 → Collapse까지 세 번을 열어야 했다.
   test('안쪽에 또 다른 접힘을 두지 않는다', () => {
-    const { container } = render(
+    render(
       <DashboardSection params={params} result={result} recommendation={recommendation} />
     );
 
-    expect(container.querySelectorAll('details')).toHaveLength(1);
+    const evidence = screen.getByText('계획의 근거').closest('details');
+    expect(evidence).not.toBeNull();
+    expect(evidence?.querySelectorAll('details')).toHaveLength(0);
     expect(screen.getByText('세금 및 건강보험료 (은퇴 이후 연평균)')).toBeInTheDocument();
   });
 
@@ -257,22 +342,35 @@ describe('DashboardSection - IA 순서', () => {
     expect(details).toHaveAttribute('open');
   });
 
-  test('자산 추이 차트는 기본으로 단순화 모드이며, "자산 구성 상세보기" 버튼을 제공한다', () => {
+  test('자산 추이 차트는 기본으로 자산 구성을 표시한다', () => {
     render(<DashboardSection params={params} result={result} recommendation={recommendation} />);
-    expect(screen.getByRole('button', { name: '자산 구성 상세보기' })).toBeInTheDocument();
+    expect(screen.getByText(/자산 추이 시뮬레이션 \(현재 ~ 90세\)/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /주식\/ETF 자산/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByRole('button', { name: '자산 구성 상세보기' })).not.toBeInTheDocument();
+  });
+
+  test('소득·지출 구성은 키보드로 전환된다', async () => {
+    const user = userEvent.setup();
+    render(<DashboardSection params={params} result={result} recommendation={recommendation} />);
+    const spending = screen.getByRole('button', { name: '지출 구성' });
+    spending.focus();
+    await user.keyboard('{Enter}');
+    expect(spending).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText(/은퇴 후 연령별 월 생활비 재원 구성/)).toBeInTheDocument();
   });
 
   test('소득·지출 구성은 한 자리에서 탭으로 전환된다', () => {
     render(<DashboardSection params={params} result={result} recommendation={recommendation} />);
 
-    const incomeTab = screen.getByRole('tab', { name: '소득 구성' });
-    const spendingTab = screen.getByRole('tab', { name: '지출 구성' });
-    expect(incomeTab).toHaveAttribute('aria-selected', 'true');
+    const incomeTab = screen.getByRole('button', { name: '소득 구성' });
+    const spendingTab = screen.getByRole('button', { name: '지출 구성' });
+    expect(incomeTab).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByText(/연령별 소득원 구성/)).toBeInTheDocument();
 
     fireEvent.click(spendingTab);
 
-    expect(spendingTab).toHaveAttribute('aria-selected', 'true');
+    expect(spendingTab).toHaveAttribute('aria-pressed', 'true');
+    expect(incomeTab).toHaveAttribute('aria-pressed', 'false');
     expect(screen.getByText(/은퇴 후 연령별 월 생활비 재원 구성/)).toBeInTheDocument();
     expect(screen.queryByText(/연령별 소득원 구성/)).not.toBeInTheDocument();
   });
@@ -365,17 +463,6 @@ describe('DashboardSection - 연령대별 생활비 배분 공개', () => {
     render(<DashboardSection params={curved} result={result} />);
 
     expect(within(screen.getByLabelText('현재 계획')).queryByText(/평균/)).not.toBeInTheDocument();
-  });
-
-  test('연령대별 금액을 구간으로 나열한다', () => {
-    render(<DashboardSection params={curved} result={result} />);
-
-    // 은퇴 60세·기대수명 90세, 완만한 감소형(1 / 0.93 / 0.88), 기준 300만원.
-    const note = screen.getByTestId('spending-band-note');
-    expect(note).toHaveTextContent('60~69세');
-    expect(note).toHaveTextContent('300만원');
-    expect(note).toHaveTextContent('80~90세');
-    expect(note).toHaveTextContent('264만원');
   });
 
   test('곡선이 없으면 구간을 나열하지 않고 목표 금액 하나만 보여준다', () => {
@@ -618,8 +705,6 @@ describe('DashboardSection - 투자자산 미보유 계획', () => {
     const header = screen.getByText(/자산 추이 시뮬레이션/).closest('div');
     expect(header).not.toBeNull();
     expect(header!.textContent).not.toMatch(/투자자산 소진|생활비 부족|안정적인 노후 자산 유지됨/);
-    // 이 카드에서만 할 수 있는 조작은 그대로 남는다.
-    expect(screen.getByRole('button', { name: '자산 구성 상세보기' })).toBeInTheDocument();
   });
 
   test('실행 로드맵에서 없는 계좌의 인출 개시와 고갈 노드를 그리지 않는다', () => {
@@ -784,7 +869,7 @@ describe('DashboardSection - 현재 계획 진단', () => {
 
     expect(diagnosis()).toHaveTextContent('목표 달성 확률');
     expect(diagnosis()).toHaveTextContent('1,000회 중 1,000회가 판정 조건 충족');
-    expect(diagnosis()).toHaveTextContent('실제 미래 결과를 보장하지 않습니다');
+    expect(diagnosis()).toHaveTextContent('미래를 보장하지 않습니다');
   });
 
   // 요구 ④: 시행 수와 신뢰수준을 «함께» 명시한다. 시행 수만으로는 그 정밀도를 알 수 없고,
@@ -800,6 +885,8 @@ describe('DashboardSection - 현재 계획 진단', () => {
 
     // 1000회·85%의 Wilson 95% 구간은 82.65~87.08%다(독립 계산).
     expect(diagnosis()).toHaveTextContent('95% 신뢰구간 83~87%');
+    expect(diagnosis()).toHaveTextContent('시행 횟수에 따른 추정의 불확실성');
+    expect(diagnosis()).toHaveTextContent('판정 조건:');
   });
 
   // 전 시행 성공에서 「100~100%」로 찍히면 폭이 0이라는 거짓말이 된다.
@@ -835,74 +922,6 @@ describe('DashboardSection - 현재 계획 진단', () => {
     // 옛 인라인 임계값(>= 0.9)이라면 🟡이 된다. 도메인 밴드는 0.80 이상을 stable(green)로 본다.
     expect(diagnosis().textContent).toContain('🟢');
     expect(diagnosis().textContent).not.toContain('🟡');
-  });
-
-  // 확률만 보여주면 사용자는 언제나 "자산 부족"으로 읽는다. 자산이 남아 있는데도 인출
-  // 설정 때문에 목표를 못 채우는 계획은 그 사실을 화면에서 읽을 수 있어야 한다.
-  test('목표를 달성하지 못한 원인과 그것을 만든 설정을 함께 표시한다', () => {
-    render(
-      <DashboardSection
-        params={{ ...params, withdrawalPlan: { privatePensionMonthlyTarget: 312_500 } }}
-        result={result}
-        monteCarloStatus="done"
-        monteCarlo={{
-          ...monteCarloWith(0.02, 0.02),
-          goalFailure: {
-            spendingShortfall: 980, assetDepletion: 0, observedAssetDepletionCount: 0,
-            observedEarliestDepletionAge: null,
-            terminalShortfall: 5, medianFirstShortfallAge: 72, terminalAssetGoal: 0,
-          },
-        }}
-      />
-    );
-
-    expect(diagnosis().textContent).toContain('목표를 달성하지 못한 시행의 원인');
-    expect(diagnosis().textContent).toContain('980회');
-    expect(diagnosis().textContent).toContain('72세부터');
-    expect(diagnosis().textContent).toContain('사적연금');
-  });
-
-  // 확률이 100%인데도 할 말이 남는 유일한 경우다. 연금이 후반 생활비를 덮으면 잔액이 0을
-  // 찍고도 고른 목표는 전부 통과하므로, 원인 블록을 cause !== 'none'으로 잘라 두면 이
-  // 사실이 화면에 한 번도 닿지 못한다(그렇게 한동안 죽어 있던 문장이다).
-  test('목표를 다 달성했어도 자산이 실제로 고갈됐으면 그 사실을 적는다', () => {
-    render(
-      <DashboardSection
-        params={params} result={result}
-        monteCarloStatus="done"
-        monteCarlo={{
-          ...monteCarloWith(1, 1),
-          // 「자산 고갈 방지」를 고르지 않아 판정값은 전부 0이지만 실제로는 420회 고갈됐다.
-          goalFailure: {
-            spendingShortfall: 0, assetDepletion: 0, observedAssetDepletionCount: 420,
-            observedEarliestDepletionAge: 62,
-            terminalShortfall: 0, medianFirstShortfallAge: null, terminalAssetGoal: 0,
-          },
-        }}
-      />
-    );
-
-    expect(diagnosis().textContent).toContain('확률에 반영되지 않은 사실');
-    expect(diagnosis().textContent).toContain('고른 목표는 1,000회 모두 달성했습니다.');
-    expect(diagnosis().textContent).toContain('420회(가장 이른 62세)');
-    // 목표를 놓친 시행이 한 번도 없으므로 실패 원인 제목을 붙이면 바로 아래 문장을 부정한다.
-    expect(diagnosis().textContent).not.toContain('목표를 달성하지 못한 시행의 원인');
-  });
-
-  // 위 게이트를 넓히면서 «아무 일도 없는» 계획에까지 문장이 새로 생기면, 고친 것이 아니라
-  // 소음을 하나 더한 것이다. 오늘 조용한 자리는 조용한 채로 남아야 한다.
-  test('실패 시행도 관측 고갈도 없으면 원인 블록을 아예 그리지 않는다', () => {
-    render(
-      <DashboardSection
-        params={params} result={result}
-        monteCarloStatus="done"
-        monteCarlo={monteCarloWith(1, 1)}
-      />
-    );
-
-    expect(diagnosis().textContent).not.toContain('확률에 반영되지 않은 사실');
-    expect(diagnosis().textContent).not.toContain('목표를 달성하지 못한 시행의 원인');
-    expect(diagnosis().textContent).not.toContain('모든 시행에서 목표 조건을 만족했습니다');
   });
 
   // 판정하지 않은 목표를 밝히지 않으면 "판정하지 않음"이 "판정해서 통과함"으로 읽힌다.
@@ -1078,25 +1097,6 @@ describe('DashboardSection - 현재 계획 진단', () => {
     expect(within(facts()).getByText('90세 예상자산(중앙값)')).toBeInTheDocument();
     expect(facts().textContent).toContain('1억원');
     expect(facts().textContent).not.toContain('5억원');
-  });
-
-  test('중앙값을 쓸 때 기준 수익률 경로의 값을 함께 밝힌다', () => {
-    render(
-      <DashboardSection
-        params={params} result={result}
-        monteCarloStatus="done"
-        monteCarlo={{
-          ...monteCarloWith(0.67, 0.67),
-          endingAssets: { p10: 0, p50: 100_000_000, p90: 900_000_000 },
-        }}
-      />
-    );
-
-    // 자산 추이 차트는 흔들리지 않는 경로라 5억에서 끝난다. 밝히지 않으면 KPI와 차트가
-    // 이유 없이 어긋난 채로 남는다.
-    const note = screen.getByTestId('terminal-asset-basis-note');
-    expect(note.textContent).toContain('1,000회');
-    expect(note.textContent).toContain('5억원');
   });
 
   test('몬테카를로 전에는 기준 수익률 경로임을 밝히고 그 값을 쓴다', () => {
@@ -1289,7 +1289,7 @@ describe('동시에 달성하기 어려운 목표', () => {
     expect(within(notice).getByText('상속 자산 확보 8,000만원 부족')).toBeInTheDocument();
   });
 
-  test('추천을 읽기 «전»에 놓인다 — 진단 카드 안이 아니다', () => {
+  test('충돌 안내는 실행 시점 앞에 놓인다', () => {
     const conflictResult = new LegacySimulationEngine().run(conflictParams);
     const { container } = render(<DashboardSection params={conflictParams} result={conflictResult} />);
 
@@ -1297,8 +1297,8 @@ describe('동시에 달성하기 어려운 목표', () => {
     // 진단 카드는 「내 계획이 어떤가」를 말하고, 충돌은 「내가 고른 목표들이 서로 맞지 않는다」는
     // 다른 층위다(스펙). 그리고 추천보다 «앞»에 있어야 추천이 왜 그런 모양인지 이해된다.
     expect(container.querySelector('[aria-label="현재 계획 분석"]')?.contains(notice)).toBe(false);
-    const recommendationHeading = screen.getByRole('heading', { name: 'NextLife 추천' });
-    expect(notice.compareDocumentPosition(recommendationHeading) & Node.DOCUMENT_POSITION_FOLLOWING)
+    const roadmap = screen.getByText('실행 로드맵');
+    expect(notice.compareDocumentPosition(roadmap) & Node.DOCUMENT_POSITION_FOLLOWING)
       .toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   });
 

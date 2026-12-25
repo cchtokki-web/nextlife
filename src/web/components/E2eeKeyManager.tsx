@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { AlertTriangle } from 'lucide-react';
-import type { KeyNotice } from '../features/Scenario/useScenarios';
+import type { KeyNotice, RestoreKeyResult } from '../features/Scenario/useScenarios';
 // 배럴(ui/index.ts)을 경유하지 않는다 — 거기서 Collapse/Tooltip/GLOSSARY까지 딸려 온다.
 import { ModalShell } from './ui/ModalShell';
 import { Spinner } from './ui/Spinner';
@@ -38,7 +38,10 @@ interface E2eeKeyManagerProps {
 
   // 복구
   needsKeyRestore: boolean;
-  handleRestoreKey: (key: string) => Promise<boolean>;
+  handleRestoreKey: (key: string) => Promise<RestoreKeyResult>;
+  // 읽기 전용(pending/상태 불명): 새 키 발급·이메일 재전송·백업 확인은 훅이 막으므로
+  // 그 버튼을 렌더하지 않는다.
+  readOnly?: boolean;
   restoreError?: string | null;
   onResetScenarios?: () => Promise<void> | void;
   // 서버는 잠긴 계정이라는데 대조할 암호문이 없는 상태. 맞는 키를 넣어도 검증이 불가능하므로
@@ -52,20 +55,18 @@ export const E2eeKeyManager: React.FC<E2eeKeyManagerProps> = ({
   onRetrySendKey,
   needsKeyRestore,
   handleRestoreKey,
+  readOnly = false,
   restoreError,
   onResetScenarios,
-  restoreUnverifiable = false,
 }) => {
   const [pinInputs, setPinInputs] = useState<string[]>(['', '', '', '', '', '']);
   const [isRestoring, setIsRestoring] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  // 올바른 키를 확인했지만 pending/상태 불명으로 복구를 막은 경우의 안내. 실패(alert)와
+  // 구분해 status로 띄우고, 실패 카운트·잠금에는 넣지 않는다.
+  const [restoreNotice, setRestoreNotice] = useState<string | null>(null);
 
   // 복구 실패 시도 제한.
-  //
-  // 카운터는 단조 증가한다. 예전에는 잠금이 걸릴 때 0으로 되돌렸는데, 초기화 버튼이 같은
-  // 카운터를 읽는 지금 그렇게 하면 3·4회에 열렸던 탈출구가 5회에 다시 닫힌다 — 가장 필요한
-  // 순간에 사라지는 셈이다.
-  const RESET_UNLOCK_ATTEMPTS = 5;   // 초기화 버튼이 열리는 실패 횟수
   const MAX_RESTORE_ATTEMPTS = 5;    // 이 횟수마다 잠금
   const RESTORE_LOCKOUT_MS = 30000;
   const [failedRestoreAttempts, setFailedRestoreAttempts] = useState(0);
@@ -87,10 +88,6 @@ export const E2eeKeyManager: React.FC<E2eeKeyManagerProps> = ({
   }, [restoreLockedUntil]);
 
   const isRestoreLocked = restoreLockedUntil !== null && restoreLockRemaining > 0;
-  // 검증할 암호문이 없는 계정에서는 실패 횟수를 채울 이유가 없다. 맞는 키를 세 번 넣어
-  // "틀렸다"는 거짓말을 세 번 듣고서야 탈출구가 열리는 것을 막는다.
-  const canReset = restoreUnverifiable || failedRestoreAttempts >= RESET_UNLOCK_ATTEMPTS;
-
   // 첫 칸으로 포커스를 옮긴다. 지연을 두는 이유는 모달이나 비워진 입력이 실제로 그려진
   // 뒤라야 getElementById가 그것을 찾기 때문이다.
   //
@@ -134,28 +131,42 @@ export const E2eeKeyManager: React.FC<E2eeKeyManagerProps> = ({
     if (isRestoreLocked) return;
     setIsRestoring(true);
     setLocalError(null);
-    const success = await handleRestoreKey(enteredKey);
+    setRestoreNotice(null);
+    const result = await handleRestoreKey(enteredKey);
     setIsRestoring(false);
     setPinInputs(['', '', '', '', '', '']);
-    if (success) {
-      setFailedRestoreAttempts(0);
-      return;
+    switch (result) {
+      case 'restored':
+        setFailedRestoreAttempts(0);
+        return;
+      case 'verified-blocked':
+        // 키는 맞다. pending/상태 불명으로 표시·저장을 막은 것이지 틀린 키가 아니므로
+        // 실패 카운트와 잠금을 건드리지 않는다.
+        setRestoreNotice('보안키는 확인됐지만, 보안키 초기화가 보류 중이라 이전 데이터를 표시하거나 키를 저장할 수 없습니다. 데이터 안전성 검증이 끝난 뒤 다시 시도해 주세요.');
+        focusFirstPinInput(50);
+        return;
+      case 'invalid': {
+        const nextAttempts = failedRestoreAttempts + 1;
+        setFailedRestoreAttempts(nextAttempts);
+        if (nextAttempts % MAX_RESTORE_ATTEMPTS === 0) {
+          setRestoreLockedUntil(lockoutDeadline(RESTORE_LOCKOUT_MS));
+          setLocalError(`보안키를 ${nextAttempts}회 잘못 입력했습니다. ${RESTORE_LOCKOUT_MS / 1000}초 후 다시 시도할 수 있습니다.`);
+          return;
+        }
+        setLocalError(`보안키가 올바르지 않습니다. (${nextAttempts}/${MAX_RESTORE_ATTEMPTS})`);
+        focusFirstPinInput(50);
+        return;
+      }
+      case 'unverifiable':
+        // 대조할 암호문이 없어 맞고 틀고 판단할 수 없다 — 실패로 세지 않는다.
+        setLocalError('서버에서 암호화된 데이터를 찾지 못해 보안키를 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.');
+        focusFirstPinInput(50);
+        return;
+      case 'error':
+        setLocalError('시나리오를 불러오지 못해 보안키를 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.');
+        focusFirstPinInput(50);
+        return;
     }
-
-    const nextAttempts = failedRestoreAttempts + 1;
-    setFailedRestoreAttempts(nextAttempts);
-    if (nextAttempts % MAX_RESTORE_ATTEMPTS === 0) {
-      setRestoreLockedUntil(lockoutDeadline(RESTORE_LOCKOUT_MS));
-      setLocalError(`보안키를 ${nextAttempts}회 잘못 입력했습니다. ${RESTORE_LOCKOUT_MS / 1000}초 후 다시 시도할 수 있습니다.`);
-      return;
-    }
-
-    setLocalError(
-      nextAttempts < RESET_UNLOCK_ATTEMPTS
-        ? `보안키가 올바르지 않습니다. (${nextAttempts}/${RESET_UNLOCK_ATTEMPTS}) ${RESET_UNLOCK_ATTEMPTS}회 실패하면 데이터를 초기화하고 새 보안키를 받을 수 있습니다.`
-        : '보안키가 올바르지 않습니다. 아래에서 데이터를 초기화하고 새 보안키를 받을 수 있습니다.'
-    );
-    focusFirstPinInput(50);
   };
 
   const handlePinChange = (index: number, value: string) => {
@@ -225,6 +236,7 @@ export const E2eeKeyManager: React.FC<E2eeKeyManagerProps> = ({
         notice={keyNotice}
         onAcknowledge={onAcknowledgeKey}
         onRetrySend={onRetrySendKey}
+        readOnly={readOnly}
       />
     );
   }
@@ -232,7 +244,8 @@ export const E2eeKeyManager: React.FC<E2eeKeyManagerProps> = ({
   // 1. 보안키 입력 — 서버는 잠긴 계정이라는데 이 브라우저에 키가 없거나(다른 기기/시크릿 창),
   // 가진 키로 복호화가 실패했을 때.
   if (needsKeyRestore) {
-    const message = localError || restoreError;
+    // 확인 전용 안내가 있으면 훅이 restoreError로도 싣는 같은 내용을 중복 표시하지 않는다.
+    const message = restoreNotice ? null : (localError || restoreError);
     return (
       <ModalShell title="보안키 입력">
         <form onSubmit={handleRestoreSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
@@ -282,6 +295,18 @@ export const E2eeKeyManager: React.FC<E2eeKeyManagerProps> = ({
 
           {isRestoring && <Spinner label="보안키 확인 및 데이터 조회 중..." />}
 
+          {restoreNotice && (
+            <div role="status" style={{
+              color: 'var(--foreground, #f8fafc)',
+              fontSize: '0.8rem',
+              lineHeight: 1.5,
+              fontWeight: 500,
+              textAlign: 'left'
+            }}>
+              {restoreNotice}
+            </div>
+          )}
+
           {message && (
             <div role="alert" style={{
               color: '#EF4444',
@@ -310,7 +335,7 @@ export const E2eeKeyManager: React.FC<E2eeKeyManagerProps> = ({
           )}
 
           {onResetScenarios && (
-            <ResetScenariosControl canReset={canReset} onResetScenarios={onResetScenarios} />
+            <ResetScenariosControl canReset={false} onResetScenarios={onResetScenarios} />
           )}
         </form>
       </ModalShell>
@@ -351,7 +376,7 @@ const ResetScenariosControl: React.FC<{
         </button>
         {!canReset && (
           <p style={{ fontSize: '0.7rem', color: 'var(--foreground-muted, #94a3b8)', margin: '6px 0 0 0', textAlign: 'center' }}>
-            보안키를 5회 잘못 입력하면 사용할 수 있습니다.
+            시나리오 초기화 및 새 보안키 발급은 데이터 보호를 위해 일시적으로 이용할 수 없습니다. 기존 보안키로 복구해 주세요.
           </p>
         )}
       </div>
@@ -392,7 +417,8 @@ const IssuedKeyNotice: React.FC<{
   notice: KeyNotice;
   onAcknowledge?: () => void;
   onRetrySend?: () => Promise<{ success: boolean; error?: string }>;
-}> = ({ notice, onAcknowledge, onRetrySend }) => {
+  readOnly?: boolean;
+}> = ({ notice, onAcknowledge, onRetrySend, readOnly = false }) => {
   const [cooldownUntil, setCooldownUntil] = useState<number | null>(null);
   const [cooldownRemaining, setCooldownRemaining] = useState(0);
 
@@ -430,9 +456,11 @@ const IssuedKeyNotice: React.FC<{
           기기를 바꾸거나 브라우저 데이터를 지웠을 때 이 키가 있어야 자산 데이터를 다시 열 수 있으니,
           메시지를 지우지 말고 보관해 주세요.
         </p>
-        <button type="button" onClick={onAcknowledge} style={{ ...primaryButtonStyle, width: '100%' }}>
-          확인
-        </button>
+        {!readOnly && (
+          <button type="button" onClick={onAcknowledge} style={{ ...primaryButtonStyle, width: '100%' }}>
+            확인
+          </button>
+        )}
       </ModalShell>
     );
   }
@@ -468,7 +496,7 @@ const IssuedKeyNotice: React.FC<{
       </div>
 
       <div style={{ display: 'flex', gap: '8px' }}>
-        {onRetrySend && (
+        {!readOnly && onRetrySend && (
           <button
             type="button"
             disabled={isCoolingDown}
@@ -485,9 +513,11 @@ const IssuedKeyNotice: React.FC<{
             {isCoolingDown ? `다시 보내기 (${cooldownRemaining}초)` : '다시 보내기'}
           </button>
         )}
-        <button type="button" onClick={onAcknowledge} style={primaryButtonStyle}>
-          기록했습니다
-        </button>
+        {!readOnly && (
+          <button type="button" onClick={onAcknowledge} style={primaryButtonStyle}>
+            기록했습니다
+          </button>
+        )}
       </div>
     </ModalShell>
   );

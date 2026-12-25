@@ -1,6 +1,9 @@
 "use client";
 
+import { useAppliedGoalChange } from '../../web/hooks/useAppliedGoalChange';
+
 import React, { useState, useEffect, useCallback } from 'react';
+import Link from 'next/link';
 import { useSession, signOut } from 'next-auth/react';
 import type { SimulationParams } from '../../core/entities/types';
 import { LegacySimulationEngine } from '../../core/simulation/LegacySimulationEngine';
@@ -10,13 +13,11 @@ import { computeSensitivityAnalysis } from '../../core/usecases/dashboard/comput
 import { resolvePlanAssetStatus } from '../../core/usecases/dashboard/resolvePlanAssetStatus';
 import { computeShortfallSummary } from '../../core/usecases/dashboard/computeShortfallSummary';
 import { describeDepletionAge } from '../../core/usecases/dashboard/describeDepletionAge';
-import { formatCurrencyUnit, renderRiskAlertsSection, renderStrategyRecommendationSection, renderExecutionRoadmapSection, renderSensitivityTableSection, renderMonteCarloSection, renderShortfallSummarySection, renderPlanVerdictSection, renderGoalConflictSection, renderNationalPensionSection, renderKeyLeversSection, renderSustainableSpendingLimitSection } from '../../web/features/Pdf/pdfReportSections';
+import { formatCurrencyUnit, renderRiskAlertsSection, renderExecutionRoadmapSection, renderSensitivityTableSection, renderMonteCarloSection, renderShortfallSummarySection, renderPlanVerdictSection, renderGoalConflictSection, renderNationalPensionSection, renderSustainableSpendingLimitSection } from '../../web/features/Pdf/pdfReportSections';
 import { buildReportHtml } from '../../web/features/Pdf/buildReportHtml';
 import { generateReportPdf, ReportPageOverflowError } from '../../web/features/Pdf/generateReportPdf';
 import { computePlanConfidence } from '../../core/usecases/dashboard/computePlanConfidence';
-import { computeKeyLevers } from '../../core/usecases/dashboard/computeKeyLevers';
 import { computePensionGapRisk } from '../../core/usecases/dashboard/computePensionGapRisk';
-import { computeSustainableSpendingAdvice } from '../../core/usecases/dashboard/computeSustainableSpendingAdvice';
 import { explainNationalPension } from '../../core/usecases/pension/explainNationalPension';
 import { resolveTaxSettings } from '../../core/usecases/tax/taxRates';
 import { LegacySimulationAdapter } from '../../core/domain/input/LegacySimulationAdapter';
@@ -24,20 +25,28 @@ import { evaluateGoalConflict } from '../../core/evaluation/evaluateGoalConflict
 import { useMediaQuery } from '../../web/hooks/useBrowserEnvironment';
 import { initialParams } from '../../infrastructure/storage/localStore';
 import { ScenarioManager } from '../../web/features/Scenario/ScenarioManager';
+import { ConflictDraftRecovery } from '../../web/features/Scenario/ConflictDraftRecovery';
+import { UnsavedDraftExport } from '../../web/features/Scenario/UnsavedDraftExport';
+import { InvestmentBaselinePreview } from '../../web/features/Scenario/InvestmentBaselinePreview';
+import { applyCurrentQuotes } from '../../core/usecases/investmentTracking/applyCurrentQuotes';
+import { applyHistoricalEtfReturns } from '../../core/usecases/investmentTracking/applyHistoricalEtfReturns';
+import { applyObservedEtfDividends } from '../../core/usecases/investmentTracking/applyObservedEtfDividends';
+import { sameAnalysisInputs } from '../../core/usecases/investmentTracking/sameAnalysisInputs';
 import { StrategySettingsPanel } from '../../web/features/StrategySettings/StrategySettingsPanel';
 import { RetirementInputFlow } from '../../web/features/RetirementGoals/RetirementInputFlow';
 import { Collapse } from '../../web/components/ui';
 import { DashboardSection } from '../../web/features/Dashboard/DashboardSection';
-import { useAppliedStrategy } from '../../web/hooks/useAppliedStrategy';
 import GlassCard from '../../web/components/GlassCard';
 import { Header } from '../../web/components/Header/Header';
 import styles from './page.module.css';
-import { AlertCircle, BarChart3, RotateCcw, PanelLeftClose, PanelLeftOpen, LogOut, FileText } from 'lucide-react';
+import controls from '../../web/styles/components.module.css';
+import { AlertCircle, BarChart3, RotateCcw, PanelLeftClose, PanelLeftOpen, LogOut, FileText, Sun, Moon } from 'lucide-react';
 import { useScenarios } from '../../web/features/Scenario/useScenarios';
 import { E2eeKeyManager } from '../../web/components/E2eeKeyManager';
 import { WithdrawAccountButton } from '../../web/features/Account/WithdrawAccountButton';
 import { useWithdrawAccount } from '../../web/features/Account/useWithdrawAccount';
 import { isDevMode } from '../../core/utils/isDevMode';
+import { useTheme } from '../../web/components/providers/ThemeProvider';
 import {
   AnalysisBoundary,
   type AnalysisRequest,
@@ -62,7 +71,8 @@ function stepGlyph(state: AnalysisStepState): { className: string; text: string 
 }
 
 export default function Home() {
-  const { data: session } = useSession();
+  const { theme, toggleTheme } = useTheme();
+  const { data: session, status: sessionStatus } = useSession();
   const scenarioState = useScenarios();
   const { 
     scenarios,
@@ -78,7 +88,19 @@ export default function Home() {
     saveStatus,
     lastSaved,
     loadError,
+    reloadPreservedUnsavedEdits,
+    reloadPreservedScenarioIds,
+    readOnly,
     handleRetryLoad,
+    conflictDraft,
+    emptyServerUnsavedDraft,
+    readOnlyUnsavedDraft,
+    readOnlyUnsavedDraftSnapshots,
+    authLoadingUnsavedDrafts,
+    hasAuthLoadingIsolatedDrafts,
+    conflictReloadBlockedByUnsavedEdits,
+    conflictReloadBlockedByInFlightSave,
+    handleRetryLoadWithConfirmation,
     keyNotice,
     handleAcknowledgeKey,
     handleRetrySendKey,
@@ -91,6 +113,53 @@ export default function Home() {
   // 탈퇴 후 signOut으로 페이지를 떠날 때 미저장 경고가 뜨면, 사용자가 "머무르기"를 눌러
   // 이미 삭제된 계정 위에 남을 수 있다.
   const handleWithdraw = useWithdrawAccount({ onBeforeSignOut: disarmUnsavedGuard });
+
+  // 훅이 계정·세션 에폭으로 게이트한 초안만 내보낸다. 스냅샷이 있으면 전부를,
+  // 없으면 단일 readOnly 초안만 전달한다.
+  const readOnlyExportDrafts = readOnlyUnsavedDraftSnapshots?.length
+    ? readOnlyUnsavedDraftSnapshots
+    : readOnlyUnsavedDraft ? [readOnlyUnsavedDraft] : [];
+
+  // 인증 불확실 구간에 격리된 초안: 훅 필터(status authenticated + 동일 user +
+  // isLoaded)와 페이지 게이트를 함께 적용하고, 원 sessionEpoch별로만 묶어
+  // 서로 다른 에폭을 한 컴포넌트에 섞지 않는다. 기존 readOnly/empty 초안과
+  // 동일(userId·에폭·시나리오 내용)한 항목은 이미 출력되므로 다시 내지 않는다.
+  // 에폭을 재스탬프하지 않으며, 이 목록만으로 자동 복원/저장을 하지 않는다.
+  const draftFingerprint = (d: { userId: string; sessionEpoch: number; kind?: string; scenarios?: unknown; params?: unknown; generation?: number }): string =>
+    d.kind === 'conflict'
+      ? `${d.userId}\n${d.sessionEpoch}\nconflict\n${d.generation}\n${JSON.stringify(d.params)}`
+      : `${d.userId}\n${d.sessionEpoch}\n${JSON.stringify(d.scenarios)}`;
+  // 격리본이 메모리에만 남아 있을 때의 일반 경고: 소유자·내용을 밝히지 않으며
+  // 내보내기(현재 사용자에게만 노출)와 별개로, 다른 계정·로그아웃·불명에서도 보인다.
+  const isolatedDraftWarning = hasAuthLoadingIsolatedDrafts ? (
+    <div role="alert" style={{ maxWidth: '560px', fontSize: '0.95rem', lineHeight: 1.6, color: 'var(--foreground, #f8fafc)' }}>
+      저장되지 않은 초안이 이 탭의 메모리에만 남아 있을 수 있습니다. 페이지를 벗어나거나 새로고침하면
+      사라질 수 있으니, 필요하면 남는 동안에만 확인해 주세요.
+    </div>
+  ) : null;
+  const authLoadingDraftGroups: Array<{ key: string; drafts: typeof authLoadingUnsavedDrafts }> = (() => {
+    if (sessionStatus !== 'authenticated' || !isLoaded) return [];
+    const alreadyShown = new Set(
+      [...readOnlyExportDrafts, ...(emptyServerUnsavedDraft ? [emptyServerUnsavedDraft] : [])]
+        .map(draftFingerprint),
+    );
+    const groups = new Map<string, typeof authLoadingUnsavedDrafts>();
+    for (const draft of authLoadingUnsavedDrafts ?? []) {
+      if (alreadyShown.has(draftFingerprint(draft))) continue;
+      const key = `${draft.userId}\n${draft.sessionEpoch}`;
+      const group = groups.get(key) ?? [];
+      group.push(draft);
+      groups.set(key, group);
+    }
+    return [...groups.entries()].map(([key, drafts]) => ({ key, drafts }));
+  })();
+  const authLoadingExports = (
+    <>
+      {authLoadingDraftGroups.map(({ key, drafts }) => (
+        <UnsavedDraftExport key={key} drafts={drafts} />
+      ))}
+    </>
+  );
 
   const isPro = session?.user?.tier === 'pro' || isDevMode();
 
@@ -107,6 +176,7 @@ export default function Home() {
   const [hoveredBtn, setHoveredBtn] = useState<string | null>(null);
   const [isGeneratingPdf, setIsGeneratingPdf] = useState<boolean>(false);
 
+
   // 분석 요청을 만드는 곳은 여기 하나다. 「분석 시작」 버튼과 추천 전략 적용·되돌리기, 그리고
   // 저장된 계획의 복원이 같은 요청을 만들어야 비교 시나리오가 어느 경로에서든 함께 따라간다.
   const buildAnalysisRequest = useCallback((params: SimulationParams): AnalysisRequest => ({
@@ -120,27 +190,44 @@ export default function Home() {
   // 시나리오에 남은 「분석함」 표시를 보고 저장된 params로 같은 계산을 다시 돌린다.
   const activeScenario = scenarios.find((scenario) => scenario.id === activeScenarioId) ?? null;
   const persistRestoredAnalysis = useCallback((scenarioId: string, params: SimulationParams) => {
+    if (reloadPreservedScenarioIds.includes(scenarioId)) return;
     setScenarioAnalyzed(scenarioId, true, params);
-  }, [setScenarioAnalyzed]);
+  }, [setScenarioAnalyzed, reloadPreservedScenarioIds]);
+  // 409 충돌 초안만 있고 저장 대상(activeScenarioId)이 없으면 편집은
+  // handleUpdateActiveParams에서 조용히 버려지므로, 분석 요청도 만들지 않는다.
+  const conflictDraftBlocksEditing = Boolean(conflictDraft && !activeScenarioId);
+  const emptyServerUnsavedDraftBlocks = Boolean(emptyServerUnsavedDraft);
+  const isEmptyServerDraftScenario = useCallback((id: string | null | undefined) => Boolean(id && emptyServerUnsavedDraft?.scenarios.some(s => s.id === id)), [emptyServerUnsavedDraft]);
+  // 재조회로 보존된 활성 시나리오: 서버가 바뀐지 비교하지 않았으므로 분석·분석
+  // 기록을 만들지 않는다. 로컬 편집은 화면에 보존되고 이탈 경고가 유지된다.
+  const activeReloadPreserved = Boolean(activeScenarioId && reloadPreservedScenarioIds.includes(activeScenarioId));
+  const isReloadPreservedScenario = useCallback((id: string | null | undefined) => Boolean(id && reloadPreservedScenarioIds.includes(id)), [reloadPreservedScenarioIds]);
   const { request: analysisRequest, setRequest: setAnalysisRequest } = useAnalysisRequest({
     isLoaded,
+    // 선임 결정(데이터 안전성 검증 전): readOnly면 scenarios 수와 무관하게 자동 복원·
+    // 분석 요청을 만들지 않는다. isLoaded만으로 세우면 차단된 값으로 엔진이 돈다.
+    // conflictDraftBlocksEditing도 같은 이유로 차단한다.
+    blocked: readOnly || conflictDraftBlocksEditing || emptyServerUnsavedDraftBlocks || activeReloadPreserved,
     activeScenarioId,
     analyzedAt: activeScenario?.analyzedAt ?? null,
     buildRequest: () => buildAnalysisRequest(activeParams),
     onRestore: persistRestoredAnalysis,
   });
+  // 직접 분석 호출(버튼·목표 변경안·비교 기준 적용·생성 직후)은 useAnalysisRequest의
+  // blocked를 거치지 않으므로, 여기서도 보존 시나리오를 막는다. 분석 기록
+  // (setScenarioAnalyzed)은 훅에서도 한 번 더 막는다.
+  const startAnalysis = useCallback((params: SimulationParams, scenarioId: string | null | undefined) => {
+    const targetId = scenarioId ?? activeScenarioId;
+    if (isReloadPreservedScenario(targetId)) return;
+    if (isEmptyServerDraftScenario(targetId)) return;
+    setAnalysisRequest(buildAnalysisRequest(params));
+    if (targetId) setScenarioAnalyzed(targetId, true, params);
+  }, [activeScenarioId, buildAnalysisRequest, isReloadPreservedScenario, isEmptyServerDraftScenario, setAnalysisRequest, setScenarioAnalyzed]);
 
-  // 추천 카드의 「적용」과 그 되돌리기.
-  //
-  // 설정 갱신과 재분석 요청이 **같은 커밋에서 같은 params 참조**를 받는 것이 중요하다.
-  // 아래 analysisIsCurrent가 참조 비교라, 둘이 어긋나면 적용 직후 대시보드가 "다시 분석해
-  // 주세요"로 한 프레임 사라진다. 되돌리기 버튼은 그 대시보드 «안»의 추천 카드에만 있으므로,
-  // 사라지는 순간 사용자는 방금 누른 적용을 취소할 경로를 잃는다.
-  const appliedStrategy = useAppliedStrategy({
-    activeParams,
-    activeScenarioId,
+  const goalChange = useAppliedGoalChange({
+    activeParams, activeScenarioId,
     onChangeParams: handleUpdateActiveParams,
-    onReanalyze: (params) => setAnalysisRequest(buildAnalysisRequest(params)),
+    onReanalyze: (params) => { if (!activeReloadPreserved) setAnalysisRequest(buildAnalysisRequest(params)); },
   });
 
   // Dynamically update document body preset attribute for dynamic styling/glows
@@ -184,7 +271,6 @@ export default function Home() {
     if (isGeneratingPdf || !analysis) return;
     const {
       effective, recommendation, result, monteCarlo, sequenceRisk,
-      strategyOptimization, strategyOptimizationStatus,
     } = analysis;
     setIsGeneratingPdf(true);
 
@@ -220,32 +306,6 @@ export default function Home() {
       const generatedAt = new Date();
       const generatedAtText = generatedAt.toLocaleString();
       const copyrightYear = generatedAt.getFullYear();
-
-      // 「NextLife 추천」. 화면의 추천 카드와 같은 데이터·같은 문구를 쓴다.
-      //
-      // 예전 이 자리에는 레거시 「🤖 AI 추천 전략」 체크리스트와 평생 효용 점수 페이지가
-      // 있었다. 둘 다 효용 점수로 말했는데, 화면은 이미 목표 달성 확률로 말하는 다른 추천을
-      // 내고 있어 같은 계획의 두 문서가 서로 다른 축으로 서로 다른 전략을 권했다.
-      const strategyRecommendationHtml = renderStrategyRecommendationSection({
-        recommendations: strategyOptimization?.recommendations?.recommendations,
-        // 화면의 ☆추천과 같은 출처. 넘기지 않으면 리포트가 제 규칙으로 다시 고른다.
-        primary: strategyOptimization?.recommendations?.primary,
-        status: strategyOptimizationStatus,
-        unsupportedHardGoals: strategyOptimization?.debug?.unsupportedHardGoals,
-        outcome: strategyOptimization?.outcome,
-        // 화면의 카드와 같은 출처. 리포트가 현재 계획 실행 결과로 따로 계산하면 두 문서가
-        // 다른 「전」을 기준으로 개선폭을 말한다.
-        baselineOutcome: strategyOptimization?.baselineOutcome,
-        // 화면이 쓰는 것과 같은 헬퍼·같은 입력이다. 리포트가 따로 역산하면 두 문서가 다른
-        // 「지속 가능한 생활비」를 말할 수 있다.
-        sustainableSpendingAdvice: computeSustainableSpendingAdvice(
-          reportParams.spendingStrategy,
-          reportParams.userProfile.targetMonthlySpending,
-          result.calculatedTargetSpending,
-        ),
-        params: reportParams,
-        formatValue: formatValuePrint,
-      });
 
       const riskAlerts = computeRiskAlerts(result, reportParams, effective.utilityConfig);
       const riskAlertsSectionHtml = renderRiskAlertsSection(riskAlerts);
@@ -304,12 +364,9 @@ export default function Home() {
         params: reportParams,
         formatValue: formatValuePrint,
       });
-      // **로드맵은 현재 계획 기준이다(화면과 같다).** 추천안을 넘기면 리포트의 다른 모든
-      // 숫자는 현재 계획인데 로드맵만 추천 나이를 그린다. 추천안의 연령별 변경은 위
-      // 「NextLife 추천」의 "달라지는 점"이 담당한다. 고갈 나이도 같은 기준이어야 한다
-      // (selectDepletionAge 주석 참고).
+      // 로드맵과 고갈 나이는 화면과 같은 현재 계획 기준이다.
       const roadmap = computeExecutionRoadmap(reportParams, undefined, selectDepletionAge(undefined, result), planAssetStatus);
-      const executionRoadmapSectionHtml = renderExecutionRoadmapSection(roadmap);
+      const executionRoadmapSectionHtml = renderExecutionRoadmapSection(roadmap, result.yearlyResults, displayCurrency);
       // 기준선을 넘기지 않는다 — computeSensitivityAnalysis가 6개 시나리오와 같은 고정 계획으로
       // 직접 계산한다. 예전에는 화면과 PDF가 서로 다른 기준선을 넘겨(화면은 runForUtility(params),
       // 여기는 run()의 result) 같은 계획의 두 문서가 다른 증감을 보여줄 수 있었다.
@@ -323,19 +380,6 @@ export default function Home() {
         endingAssets: sensitivity.baselineEndingAssets,
         hardViolations: sensitivity.baselineHardViolations,
       }, sensitivity.hardRequirementGoals);
-      // 화면(KeyLeversCard)과 같은 함수·같은 순서를 쓴다. 같은 계획의 두 문서가 서로 다른
-      // 우선순위를 제시하면 안 된다.
-      const keyLeversSectionHtml = renderKeyLeversSection(
-        computeKeyLevers({
-          sensitivity,
-          pensionGap: computePensionGapRisk(reportParams, result),
-          shortfall: computeShortfallSummary(reportParams, result),
-          recommendation,
-          formatValue: formatValuePrint,
-        })
-      );
-
-
       // 페이지 HTML 조립은 buildReportHtml이 전담한다 — DOM도 jsPDF도 모르는 순수 함수라
       // 골든 스냅샷으로 잠글 수 있다(buildReportHtml.test.ts). 예전에는 이 자리에 376줄이
       // 들어 있었고, 조립 결과만 따로 확인할 방법이 없어 표기 결함이 실물 PDF를 눈으로
@@ -353,20 +397,20 @@ export default function Home() {
           planVerdict: planVerdictSectionHtml,
           sustainableSpendingLimit: sustainableSpendingLimitSectionHtml,
           goalConflict: goalConflictSectionHtml,
-          strategyRecommendation: strategyRecommendationHtml,
+          strategyRecommendation: '',
           riskAlerts: riskAlertsSectionHtml,
           shortfallSummary: shortfallSummarySectionHtml,
           nationalPension: nationalPensionSectionHtml,
           executionRoadmap: executionRoadmapSectionHtml,
           sensitivityTable: sensitivityTableSectionHtml,
-          keyLevers: keyLeversSectionHtml,
+          keyLevers: '',
           monteCarlo: renderMonteCarloSection(monteCarlo, sequenceRisk, reportParams),
         },
       });
 
       await generateReportPdf(pagesHtml, 'NextLife_Simulation_Report.pdf');
     } catch (error) {
-      console.error('Failed to generate PDF:', error);
+      console.error('Failed to generate report:', error);
       // 오류를 구분해서 알린다. 예전에는 무엇이 터졌든 "다시 시도해 주세요"였는데, 이 자리에
       // 오는 오류는 대부분 «결정적»이라 다시 눌러도 똑같이 실패한다. 사용자를 무한 재시도로
       // 보내는 안내이자, ReportPageOverflowError가 일부러 실어 온 「몇 쪽이 넘쳤는가」를
@@ -399,12 +443,12 @@ export default function Home() {
       // 「분석함」 표시도 함께 지운다. 남겨 두면 다음 로그인에서 기본값 위에 결과 화면이
       // 복원되어, 초기화가 그 시나리오에서만 잠깐 통한 것처럼 보인다.
       if (activeScenarioId) setScenarioAnalyzed(activeScenarioId, false);
-      // 초기화한 설정 위에 "추천 전략을 적용했다"는 표시(카드의 「적용 해제」)가 남으면 안 된다.
-      appliedStrategy.forget();
     }
   };
 
-  if (loadError) {
+  // loadError가 있어도 readOnly면 아래 읽기 전용 안내가 우선이다 — pending 원본 차단
+  // 문구는 훅이 loadError로도 싣지만, 사용자에게 보여줄 화면은 키 복구 안내 하나여야 한다.
+  if (loadError && !readOnly) {
     return (
       <div style={{
         display: 'flex',
@@ -424,6 +468,22 @@ export default function Home() {
         <p style={{ color: 'var(--foreground-muted, #94a3b8)', maxWidth: '400px', margin: 0, fontSize: '0.9rem', lineHeight: 1.5 }}>
           {loadError}
         </p>
+        {readOnlyExportDrafts.length > 0 && (
+          <UnsavedDraftExport drafts={readOnlyExportDrafts} />
+        )}
+        {emptyServerUnsavedDraft && (
+          <UnsavedDraftExport drafts={[emptyServerUnsavedDraft]} />
+        )}
+        {isolatedDraftWarning}
+        {authLoadingExports}
+        {conflictDraft && (
+          <ConflictDraftRecovery
+            conflictDraft={conflictDraft}
+            hasUnsavedEdits={conflictReloadBlockedByUnsavedEdits}
+            hasInFlightSave={conflictReloadBlockedByInFlightSave}
+            onDiscardConfirmed={(confirmed, confirmedDraft) => handleRetryLoadWithConfirmation(confirmed, confirmedDraft)}
+          />
+        )}
         <button
           onClick={handleRetryLoad}
           style={{
@@ -447,11 +507,155 @@ export default function Home() {
   }
 
   if (!isLoaded) {
-    return <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100vh', color: 'var(--foreground-muted)' }}>시뮬레이션 엔진을 준비하고 있습니다...</div>;
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', height: '100vh', color: 'var(--foreground-muted)', gap: '1.5rem', padding: '2rem' }}>
+        <div>시뮬레이션 엔진을 준비하고 있습니다...</div>
+        {readOnlyExportDrafts.length > 0 && (
+          <UnsavedDraftExport drafts={readOnlyExportDrafts} />
+        )}
+        {emptyServerUnsavedDraft && (
+          <UnsavedDraftExport drafts={[emptyServerUnsavedDraft]} />
+        )}
+        {/* 게이트(!isLoaded) 때문에 authLoadingExports는 비어 있다. */}
+        {isolatedDraftWarning}
+        {authLoadingExports}
+        {conflictDraft && (
+          <ConflictDraftRecovery
+            conflictDraft={conflictDraft}
+            hasUnsavedEdits={conflictReloadBlockedByUnsavedEdits}
+            hasInFlightSave={conflictReloadBlockedByInFlightSave}
+            onDiscardConfirmed={(confirmed, confirmedDraft) => handleRetryLoadWithConfirmation(confirmed, confirmedDraft)}
+          />
+        )}
+      </div>
+    );
+  }
+
+  // 읽기 전용(보안키 재설정 대기 등)은 scenarios 수와 무관하게 분석·입력 화면을 표시하지
+  // 않는다(선임 결정: 데이터 안전성 검증 전까지 항상 차단). activeParams의 initialParams
+  // 폴백을 입력 패널과 분석에 흘려보내지 않고, 키 복구 안내만 보여준다.
+  if (readOnly) {
+    return (
+      <div style={{
+        display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center',
+        height: '100vh', color: 'var(--foreground, #f8fafc)', backgroundColor: 'var(--background, #0b0f19)',
+        gap: '1.5rem', padding: '2rem', textAlign: 'center',
+      }}>
+        <div role="alert" style={{ color: 'var(--danger, #ef4444)', fontSize: '1.2rem', fontWeight: 600 }}>
+          저장된 계획을 표시할 수 없습니다.
+        </div>
+        <p style={{ color: 'var(--foreground-muted, #94a3b8)', maxWidth: '400px', margin: 0, fontSize: '0.9rem', lineHeight: 1.5 }}>
+          {loadError && !/보류|확인할 수 없/.test(loadError)
+            ? '시나리오를 불러오지 못해 계정 상태를 확인할 수 없어 읽기 전용입니다.'
+            : '보안키 초기화가 보류 중이거나 계정 상태를 확인할 수 없어 읽기 전용입니다.'}
+          확인되지 않은 값으로 계획을 표시하지 않으므로, 기존 보안키로 복구해 주세요.
+        </p>
+        {readOnlyExportDrafts.length > 0 && (
+          <UnsavedDraftExport drafts={readOnlyExportDrafts} />
+        )}
+        {emptyServerUnsavedDraft && (
+          <UnsavedDraftExport drafts={[emptyServerUnsavedDraft]} />
+        )}
+        {isolatedDraftWarning}
+        {authLoadingExports}
+        {conflictDraft && (
+          <ConflictDraftRecovery
+            conflictDraft={conflictDraft}
+            hasUnsavedEdits={conflictReloadBlockedByUnsavedEdits}
+            hasInFlightSave={conflictReloadBlockedByInFlightSave}
+            onDiscardConfirmed={(confirmed, confirmedDraft) => handleRetryLoadWithConfirmation(confirmed, confirmedDraft)}
+          />
+        )}
+        {!isDevMode() && (
+          <E2eeKeyManager
+            keyNotice={keyNotice}
+            onAcknowledgeKey={handleAcknowledgeKey}
+            onRetrySendKey={handleRetrySendKey}
+            needsKeyRestore={needsKeyRestore}
+            handleRestoreKey={handleRestoreKey}
+            restoreError={restoreError}
+            onResetScenarios={handleResetAndReissueKey}
+            restoreUnverifiable={restoreUnverifiable}
+            readOnly={readOnly}
+          />
+        )}
+        <button
+          onClick={handleRetryLoad}
+          style={{
+            padding: '0.6rem 1.5rem', backgroundColor: 'var(--primary, #3b82f6)', color: '#fff',
+            border: 'none', borderRadius: '12px', fontSize: '0.9rem', fontWeight: 600, cursor: 'pointer',
+          }}
+        >
+          다시 시도
+        </button>
+      </div>
+    );
+  }
+
+  // 위 조기 반환들을 지난 뒤에만 도달한다: loadError 없음, isLoaded, readOnly 아님.
+  // 충돌 초안이 있는데 저장 대상(activeScenarioId)이 없으면 일반 편집 UI를 보여주면
+  // 변경이 handleUpdateActiveParams에서 버려진다. 활성 시나리오가 있는 경우의 미저장
+  // 편집은 별도 작업이므로 여기서 건드리지 않는다. 다운로드·명시 확인 폐기 재조회만 허용한다.
+  if (conflictDraft && !activeScenarioId) {
+    return (
+      <div style={{
+        display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center',
+        minHeight: '100vh', color: 'var(--foreground, #f8fafc)', backgroundColor: 'var(--background, #0b0f19)',
+        gap: '1.5rem', padding: '2rem', textAlign: 'center',
+      }}>
+        <div role="alert" style={{ maxWidth: '560px', fontSize: '1.1rem', fontWeight: 600, lineHeight: 1.6 }}>
+          서버에 저장할 시나리오가 아직 없어 편집과 분석을 일시 중단했습니다. 기본 시나리오가 이미 있어
+          새 시나리오를 만들지 못했고, 저장 대상이 없는 상태에서 편집하면 변경이 버려집니다.
+        </div>
+        {readOnlyExportDrafts.length > 0 && (
+          <UnsavedDraftExport drafts={readOnlyExportDrafts} />
+        )}
+        {emptyServerUnsavedDraft && (
+          <UnsavedDraftExport drafts={[emptyServerUnsavedDraft]} />
+        )}
+        {isolatedDraftWarning}
+        {authLoadingExports}
+        <ConflictDraftRecovery
+          conflictDraft={conflictDraft}
+          hasUnsavedEdits={conflictReloadBlockedByUnsavedEdits}
+          hasInFlightSave={conflictReloadBlockedByInFlightSave}
+          onDiscardConfirmed={(confirmed, confirmedDraft) => handleRetryLoadWithConfirmation(confirmed, confirmedDraft)}
+        />
+      </div>
+    );
+  }
+
+  // 서버가 비어 있는데 로컬에 미저장 편집이 남아 있으면(다른 기기 삭제 등) 편집·분석을
+  // 중단하고 세션 메모리 초안만 보존한다. 서버에 쓰지 않으며, 사용자 확인만으로
+  // 덮어쓰거나 기존 server id를 재생성하는 버튼도 두지 않는다.
+  if (emptyServerUnsavedDraft) {
+    return (
+      <div style={{
+        display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center',
+        minHeight: '100vh', color: 'var(--foreground, #f8fafc)', backgroundColor: 'var(--background, #0b0f19)',
+        gap: '1.5rem', padding: '2rem', textAlign: 'center',
+      }}>
+        <div role="alert" style={{ maxWidth: '640px', fontSize: '1.1rem', fontWeight: 600, lineHeight: 1.7 }}>
+          서버가 비어 있고, 아직 저장되지 않은 로컬 편집이 있습니다. 저장되지 않은 편집이
+          있는 시나리오를 이 탭의 메모리에만 별도 초안으로 보존했습니다. 기본 시나리오를
+          새로 만들거나 서버에 자동 저장하지 않았으며, 편집과 분석은 중단되어 있습니다.
+        </div>
+        <p style={{ maxWidth: '640px', margin: 0, fontSize: '0.9rem', lineHeight: 1.6, color: 'var(--foreground-muted, #94a3b8)' }}>
+          이 초안은 서버나 브라우저 저장소에 쓰이지 않았습니다. 새로고침하거나 계정을 바꾸면
+          사라질 수 있습니다. 페이지를 벗어나기 전에 저장되지 않은 편집을 확인해 주세요.
+        </p>
+        {readOnlyExportDrafts.length > 0 && (
+          <UnsavedDraftExport drafts={readOnlyExportDrafts} />
+        )}
+        <UnsavedDraftExport drafts={[emptyServerUnsavedDraft]} />
+        {isolatedDraftWarning}
+        {authLoadingExports}
+      </div>
+    );
   }
 
   const renderPage = (analysis: AnalysisRuntimeValue | null) => {
-    const analysisIsCurrent = analysis?.sourceParams === activeParams;
+    const analysisIsCurrent = !!analysis && sameAnalysisInputs(analysis.sourceParams, activeParams);
     const analysisInProgress = analysisIsRunning(analysis);
     const analysisFailed = analysisHasFailed(analysis);
     // 「분석 시작」은 분석이 실패했을 때 다시 열어 둔다. 워커 오류는 일시적일 수 있는데,
@@ -465,9 +669,75 @@ export default function Home() {
     const canReanalyze = !analysisIsCurrent || analysisFailed;
     return (
     <main className={styles.main}>
-      <Header saveStatus={saveStatus} isSaving={isSaving} lastSaved={lastSaved}>
+      {/* 409 충돌 초안은 본문과 loadError/!isLoaded/readOnly 조기 반환 화면 모두에서
+          다운로드·명시 확인 폐기로 이어지도록 표시한다. */}
+      <ConflictDraftRecovery
+        conflictDraft={conflictDraft}
+        hasUnsavedEdits={conflictReloadBlockedByUnsavedEdits}
+        hasInFlightSave={conflictReloadBlockedByInFlightSave}
+        onDiscardConfirmed={(confirmed, confirmedDraft) => handleRetryLoadWithConfirmation(confirmed, confirmedDraft)}
+      />
+      {readOnlyExportDrafts.length > 0 && (
+        <UnsavedDraftExport drafts={readOnlyExportDrafts} />
+      )}
+      {isolatedDraftWarning}
+      {authLoadingExports}
+      {readOnly && <div role="alert" style={{ padding: '1rem', background: '#7f1d1d', color: 'white' }}>보안키 초기화가 보류 중이거나 계정 상태를 확인할 수 없어 읽기 전용입니다. 변경 및 자동 저장은 중단되어 있습니다. 새 보안키 발급과 초기화도 일시 중단되었습니다. 암호화된 데이터는 기존 보안키가 있어야 열 수 있으니 키를 보관해 주세요.</div>}
+      {reloadPreservedUnsavedEdits && <div role="status" style={{ padding: '1rem', background: '#713f12', color: 'white' }}>재조회 중 저장되지 않은 편집이 있어, 서버 값이 바뀔 수 있는지 비교하지 않고 화면에 있던 값을 로컬에만 유지했습니다. 이 값은 서버에 저장되었는지 확인되지 않았으며, 자동 저장과 분석(분석 시작·백그라운드 복원 포함)이 중단되어 있습니다. 서버 값을 확인하기 전까지 페이지를 벗어나지 마세요.</div>}
+      <Header
+        saveStatus={saveStatus}
+        isSaving={isSaving}
+        lastSaved={lastSaved}
+        utilityActions={(
+          <button
+            onClick={() => setIsSidebarOpen(!isSidebarOpen)}
+            aria-label={isSidebarOpen ? '설정 패널 접기' : '설정 패널 열기'}
+            title={isSidebarOpen ? '설정 패널 접기' : '설정 패널 열기'}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '0.5rem',
+              padding: '0.6rem 1.2rem',
+              background: 'var(--card-bg)',
+              border: '1px solid var(--card-border)',
+              borderRadius: '12px',
+              color: 'var(--foreground-muted)',
+              cursor: 'pointer',
+              fontSize: '0.85rem',
+              fontWeight: 600,
+              transition: 'all 0.2s ease',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {isSidebarOpen ? <PanelLeftClose size={16} /> : <PanelLeftOpen size={16} />}
+            <span className={styles.buttonLabel}>
+              {isSidebarOpen ? '설정 패널 접기' : '설정 패널 열기'}
+            </span>
+          </button>
+        )}
+      >
         <div className={styles.actionContainer}>
-
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={theme === 'light' ? '다크 모드로 전환' : '라이트 모드로 전환'}
+              title={theme === 'light' ? '다크 모드로 전환' : '라이트 모드로 전환'}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                width: '40px',
+                height: '40px',
+                padding: 0,
+                background: 'var(--card-bg)',
+                border: '1px solid var(--card-border)',
+                borderRadius: '12px',
+                color: 'var(--foreground-muted)',
+                cursor: 'pointer',
+              }}
+            >
+              {theme === 'light' ? <Moon size={18} /> : <Sun size={18} />}
+            </button>
 
             <button 
               onClick={handleReset}
@@ -498,6 +768,7 @@ export default function Home() {
               onClick={() => handleDownload(analysisIsCurrent ? analysis : null)}
               disabled={isGeneratingPdf || !analysisIsCurrent}
               aria-label="결과 다운로드"
+              aria-describedby="download-status"
               title="결과 다운로드"
               onMouseEnter={() => setHoveredBtn('download')}
               onMouseLeave={() => setHoveredBtn(null)}
@@ -521,7 +792,7 @@ export default function Home() {
               <FileText size={16} />
               {/* 생성 중 문구는 느린 PDF 렌더의 유일한 진행 표시라 모바일에서도 남긴다. */}
               <span className={isGeneratingPdf ? undefined : styles.buttonLabel}>
-                {isGeneratingPdf ? 'PDF 생성 중...' : '결과 다운로드'}
+                {isGeneratingPdf ? '보고서 생성 중...' : '결과 다운로드'}
               </span>
             </button>
 
@@ -563,16 +834,32 @@ export default function Home() {
         </div>
       </Header>
 
-      <E2eeKeyManager
-        keyNotice={keyNotice}
-        onAcknowledgeKey={handleAcknowledgeKey}
-        onRetrySendKey={handleRetrySendKey}
-        needsKeyRestore={needsKeyRestore}
-        handleRestoreKey={handleRestoreKey}
-        restoreError={restoreError}
-        onResetScenarios={handleResetAndReissueKey}
-        restoreUnverifiable={restoreUnverifiable}
-      />
+      <p id="download-status" role="status" aria-label="다운로드 상태" className="mb-2 text-sm text-[var(--foreground-muted)]">
+        {isGeneratingPdf
+          ? '보고서를 생성하고 있습니다.'
+          : !analysisIsCurrent ? '현재 설정을 분석한 뒤 결과를 다운로드할 수 있습니다.' : ''}
+      </p>
+
+      <div className="mb-4 flex justify-end">
+        <Link href="/quick-diagnosis" target="_blank" rel="noopener noreferrer" prefetch={false}
+          className={`${controls.button} ${controls.buttonSecondary}`}>
+          빠른 은퇴 진단 (새 탭)
+        </Link>
+      </div>
+
+      {!isDevMode() && (
+        <E2eeKeyManager
+          keyNotice={keyNotice}
+          onAcknowledgeKey={handleAcknowledgeKey}
+          onRetrySendKey={handleRetrySendKey}
+          needsKeyRestore={needsKeyRestore}
+          handleRestoreKey={handleRestoreKey}
+          restoreError={restoreError}
+          onResetScenarios={handleResetAndReissueKey}
+          restoreUnverifiable={restoreUnverifiable}
+          readOnly={readOnly}
+        />
+      )}
 
       {/* 실패했는데 더 도는 것이 없으면 이 패널은 사라진다 — 사용자는 아무 설명도 없이
           결과만 이상한 화면을 보게 된다. 그래서 진행 중이 «아니어도» 실패가 있으면 남긴다. */}
@@ -616,30 +903,6 @@ export default function Home() {
           
           {/* Left Side: User Inputs & Scenarios */}
           <section className={`${styles.leftColumn} ${!isSidebarOpen ? styles.leftColumnHidden : ''}`}>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '-0.5rem' }}>
-              <button 
-                onClick={() => setIsSidebarOpen(false)}
-                style={{
-                  display: 'flex', 
-                  alignItems: 'center', 
-                  gap: '0.5rem', 
-                  padding: '0.4rem 0.8rem', 
-                  background: 'var(--card-bg)', 
-                  border: '1px solid var(--card-border)', 
-                  borderRadius: '8px', 
-                  color: 'var(--foreground-muted)', 
-                  cursor: 'pointer', 
-                  fontSize: '0.8rem', 
-                  transition: 'all 0.2s ease',
-                }}
-                onMouseEnter={(e) => { e.currentTarget.style.color = 'var(--primary)'; e.currentTarget.style.borderColor = 'var(--primary)'; }}
-                onMouseLeave={(e) => { e.currentTarget.style.color = 'var(--foreground-muted)'; e.currentTarget.style.borderColor = 'var(--card-border)'; }}
-              >
-                <PanelLeftClose size={14} />
-                설정 패널 접기
-              </button>
-            </div>
-            
             {/* 시나리오가 상위 컨텍스트이고, 아래 설정은 선택한 시나리오에 종속된다. */}
             <GlassCard>
               <ScenarioManager
@@ -649,11 +912,38 @@ export default function Home() {
                 onScenarioCreated={(createdScenario) => {
                   // 생성 API가 성공해 실제 활성 시나리오가 된 뒤에만 분석한다.
                   // 생성 전 activeParams를 사용하면 원본 시나리오를 다시 분석할 수 있다.
-                  setAnalysisRequest(buildAnalysisRequest(createdScenario.data));
-                  setScenarioAnalyzed(createdScenario.id, true, createdScenario.data);
+                  startAnalysis(createdScenario.data, createdScenario.id);
                   if (isNarrowScreen) setIsSidebarOpen(false);
                 }}
               />
+
+              <div className="pt-4">
+                {!activeParams.investmentBaseline && (
+                  <>
+                    <button type="button" className="mt-2 rounded-lg border border-primary px-3 py-2 text-sm font-semibold text-primary" onClick={() => handleUpdateActiveParams((previous) => {
+                      if (previous.investmentBaseline) return previous;
+                      const { investmentBaseline: _baseline, ...params } = previous;
+                      void _baseline;
+                      return { ...previous, investmentBaseline: { capturedAt: new Date().toISOString(), params: structuredClone(params) } };
+                    })}>
+                      현재 계획을 비교 기준으로 저장
+                    </button>
+                  </>
+                )}
+                {(activeParams.investmentBaseline || activeParams.assets.some((asset) => asset.type === 'etf')) && (
+                  <InvestmentBaselinePreview key={`${activeScenarioId}:${activeParams.investmentBaseline?.capturedAt ?? 'none'}`}
+                    baseline={activeParams.investmentBaseline} currentParams={activeParams} onApply={(quotes, returns = [], dividends = []) => {
+                      const prices = applyCurrentQuotes(activeParams, quotes);
+                      const history = applyHistoricalEtfReturns(prices.params, returns, new Date().toISOString().slice(0, 10));
+                      const updated = applyObservedEtfDividends(history.params, dividends);
+                      if (prices.appliedCount === 0 && history.appliedCount === 0 && updated.appliedCount === 0) return;
+                      handleUpdateActiveParams(updated.params);
+                      if ((analysisIsCurrent || sameAnalysisInputs(analysisRequest?.params, activeParams)) && activeScenarioId) {
+                        startAnalysis(updated.params, activeScenarioId);
+                      }
+                    }} />
+                )}
+              </div>
 
               <div className="pt-5">
                 <RetirementInputFlow
@@ -663,10 +953,8 @@ export default function Home() {
                   // 모두 쥔 이곳에서만 할 수 있다(추천 검증 실패는 예외 — canReanalyze 주석).
                   analysisIsCurrent={!canReanalyze}
                   onStartAnalysis={() => {
-                    setAnalysisRequest(buildAnalysisRequest(activeParams));
-                    // 이 시나리오를 분석했다는 사실만 남긴다. 결과는 저장하지 않는다 —
-                    // 다음 접속에서 같은 params로 다시 계산해 이 화면을 세운다.
-                    if (activeScenarioId) setScenarioAnalyzed(activeScenarioId, true, activeParams);
+                    if (activeReloadPreserved) return;
+                    startAnalysis(activeParams, activeScenarioId);
                     if (isNarrowScreen) setIsSidebarOpen(false);
                   }}
                 />
@@ -693,34 +981,9 @@ export default function Home() {
 
           {/* Right Side: Visual Dashboard */}
           <section className={styles.rightColumn}>
-            {!isSidebarOpen && (
-              <div style={{ display: 'flex' }}>
-                <button 
-                  onClick={() => setIsSidebarOpen(true)}
-                  style={{
-                    display: 'flex', 
-                    alignItems: 'center', 
-                    gap: '0.5rem', 
-                    padding: '0.5rem 1rem', 
-                    background: 'var(--card-bg)', 
-                    border: '1px solid var(--card-border)', 
-                    borderRadius: '8px', 
-                    color: 'var(--foreground)', 
-                    cursor: 'pointer', 
-                    fontSize: '0.85rem',
-                    fontWeight: 500,
-                    transition: 'all 0.2s ease',
-                  }}
-                  onMouseEnter={(e) => { e.currentTarget.style.color = 'var(--primary)'; e.currentTarget.style.borderColor = 'var(--primary)'; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.color = 'var(--foreground)'; e.currentTarget.style.borderColor = 'var(--card-border)'; }}
-                >
-                  <PanelLeftOpen size={16} />
-                  설정 패널 열기
-                </button>
-              </div>
-            )}
             {analysisIsCurrent ? (
               <DashboardSection
+                scenarioId={activeScenarioId}
                 params={analysis.effective.params}
                 result={analysis.result}
                 compareResults={analysis.compareResults}
@@ -730,14 +993,11 @@ export default function Home() {
                 monteCarlo={analysis.monteCarlo}
                 monteCarloStatus={analysis.monteCarloStatus}
                 sequenceRisk={analysis.sequenceRisk}
-                strategyOptimization={analysis.strategyOptimization}
-                strategyOptimizationStatus={analysis.strategyOptimizationStatus}
-                // 적용 대상은 센티널이 적용된 analysis.effective.params가 아니라 사용자가
-                // 입력한 activeParams다. 그 결정을 훅 한 곳에 두어 둘을 혼동할 여지를 없앤다.
-                onApplyStrategy={appliedStrategy.applyRecommendation}
-                previewStrategyApply={appliedStrategy.previewApply}
-                appliedStrategy={appliedStrategy.snapshot ?? undefined}
-                onUndoStrategy={appliedStrategy.undo}
+                goalChangeParams={activeScenarioId ? activeParams : undefined}
+                canUndoGoalChange={goalChange.canUndo}
+                onApplyGoalChange={goalChange.apply}
+                onUndoGoalChange={goalChange.undo}
+                onConfirmGoalChange={goalChange.confirm}
               />
             ) : (
               <GlassCard>

@@ -43,8 +43,6 @@ export class ReportPageOverflowError extends Error {
  * 받게 할 이유가 없다.
  */
 export async function generateReportPdf(pagesHtml: string, fileName: string): Promise<void> {
-  const jsPDF = (await import('jspdf')).default;
-  const html2canvas = (await import('html2canvas')).default;
 
   // 화면 밖에 둔다. 보이는 자리에 붙이면 리포트가 잠깐 깜빡이며 나타난다.
   const container = document.createElement('div');
@@ -88,6 +86,8 @@ export async function generateReportPdf(pagesHtml: string, fileName: string): Pr
       throw new ReportPageOverflowError(overflowingPages);
     }
 
+    const jsPDF = (await import('jspdf')).default;
+    const html2canvas = (await import('html2canvas')).default;
     const pdf = new jsPDF('p', 'mm', 'a4');
     for (let i = 0; i < pages.length; i++) {
       if (i > 0) pdf.addPage();

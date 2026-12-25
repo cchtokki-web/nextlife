@@ -515,14 +515,15 @@ export function SimpleSimulator() {
                       const e2eeKey = userId ? localStorage.getItem(e2eeKeyName(userId)) : null;
                       if (userId && e2eeKey) {
                         try {
-                          const res = await fetch('/api/scenarios');
+                          // 작업 시작 시 캡처한 userId를 헤더로 고정한다.
+                          const res = await fetch('/api/scenarios', { headers: { 'X-Expected-User-Id': userId } });
                           if (res.ok) {
                             const { data }: { data?: Array<{ id: string; isDefault?: boolean }> } = await res.json();
                             const defaultScenario = data?.find((s) => s.isDefault) || (data && data.length > 0 ? data[0] : null);
                             if (defaultScenario) {
                               await fetch(`/api/scenarios/${defaultScenario.id}`, {
                                 method: 'PUT',
-                                headers: { 'Content-Type': 'application/json' },
+                                headers: { 'Content-Type': 'application/json', 'X-Expected-User-Id': userId },
                                 body: JSON.stringify({ data: await encryptData(finalParams, e2eeKey, userId) })
                               });
                             }

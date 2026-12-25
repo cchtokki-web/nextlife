@@ -4,7 +4,6 @@ import React, { type ReactNode } from 'react';
 import { type LegendPayload } from 'recharts';
 import { Award, Zap, TrendingUp, AlertTriangle, ChevronDown } from 'lucide-react';
 import { SimulationParams, SimulationResult, StrategyRecommendation } from '../../../core/entities/types';
-import type { StrategyApplyPreview } from '../../../core/usecases/dashboard/applyStrategyToParams';
 import { initialParams } from '../../../infrastructure/storage/localStore';
 import { describeSpendingCurve } from '../../../core/usecases/spending/spendingCurve';
 import styles from './Dashboard.module.css';
@@ -18,18 +17,15 @@ import { RiskAlertCards } from './risk/RiskAlertCards';
 import { MonteCarloSection } from './montecarlo/MonteCarloSection';
 import { MonteCarloResult } from '../../../core/entities/montecarlo';
 import { MonteCarloStatus } from '../../hooks/useMonteCarlo';
-import type { AppliedStrategySnapshot } from '../../hooks/useAppliedStrategy';
 import { SequenceRiskResult } from '../../../core/usecases/montecarlo/sequenceRisk';
 import { ExecutionRoadmap } from './roadmap/ExecutionRoadmap';
 import { computeExecutionRoadmap, selectDepletionAge } from '../../../core/usecases/dashboard/computeExecutionRoadmap';
-import { computeKeyLevers } from '../../../core/usecases/dashboard/computeKeyLevers';
 import {
   getPlanConfidenceBand,
   PLAN_CONFIDENCE_BAND_TIER,
 } from '../../../core/usecases/dashboard/computePlanConfidence';
-import { explainGoalShortfall } from '../../../core/usecases/dashboard/explainGoalShortfall';
 import { resolveTerminalAssetDisplay } from '../../../core/usecases/dashboard/resolveTerminalAssetDisplay';
-import type { GoalSuccessConditions } from '../../../core/usecases/goals/goalSuccessConditions';
+import { describeGoalSuccessCriteria, type GoalSuccessConditions } from '../../../core/usecases/goals/goalSuccessConditions';
 import { describeGoalConflict } from '../../../core/usecases/goals/describeGoalConflict';
 import { describeSustainableSpendingLimit } from '../../../core/usecases/dashboard/describeSustainableSpendingLimit';
 import { describeSuccessRates, describeHardGoalRelationship } from '../../../core/usecases/montecarlo/describeSuccessRates';
@@ -39,19 +35,22 @@ import { describeSustainableSpendingBasis } from '../../../core/usecases/dashboa
 import GlassCard from '../../components/GlassCard';
 import { retirementGoalDefinition } from '../RetirementGoals/goalCatalog';
 import { describeUnscoredGoals } from '../../../core/usecases/goals/goalScoreSupport';
-import { KeyLeversCard } from './recommendation/KeyLeversCard';
 import { NATIONAL_PENSION_NORMAL_START_AGE } from '../../../core/usecases/pension/nationalPensionRules';
 import { compileStrategy } from '../../../core/usecases/strategy/compileStrategy';
 import { SentinelApplication } from '../../../core/usecases/strategy/applyAiSentinels';
 import { describeSentinelAxes } from './sentinelAxisLabels';
 import { LegacySimulationAdapter } from '../../../core/domain/input/LegacySimulationAdapter';
 import { LegacyEvaluationEngine } from '../../../core/evaluation/LegacyEvaluationEngine';
-import type { CandidateRecommendation } from '../../../core/recommendation/RecommendationEngine';
-import type { StrategyOptimizationResult } from '../../../core/strategy/StrategyOptimizer';
-import type { StrategyOptimizationStatus } from '../../hooks/useStrategyOptimization';
-import { StrategyRecommendationCards } from './recommendation/StrategyRecommendationCards';
+import { GoalChangeSuggestions } from './recommendation/GoalChangeSuggestions';
+import { RetirementDelayPreview } from './kpi/RetirementDelayPreview';
 
 interface DashboardSectionProps {
+  scenarioId?: string | null;
+  goalChangeParams?: SimulationParams;
+  onApplyGoalChange?: (params: SimulationParams) => void;
+  onUndoGoalChange?: () => void;
+  onConfirmGoalChange?: () => void;
+  canUndoGoalChange?: boolean;
   params: SimulationParams;
   result: SimulationResult;
   compareResults?: { id: string, name: string, result: SimulationResult }[];
@@ -69,34 +68,13 @@ interface DashboardSectionProps {
   monteCarlo?: MonteCarloResult;
   monteCarloStatus?: MonteCarloStatus;
   sequenceRisk?: SequenceRiskResult;
-  strategyOptimization?: StrategyOptimizationResult;
-  strategyOptimizationStatus?: StrategyOptimizationStatus;
-  strategyOptimizationError?: string;
-  // 추천 카드의 적용 액션. 여기서는 그대로 통과시키기만 한다 — «무엇에» 적용할지는
-  // page.tsx가 정한다. 이 컴포넌트가 받는 params는 센티널이 적용된 표시용 값이고,
-  // 실제 적용 대상은 사용자가 입력한 activeParams라서 여기서 결정하면 안 된다.
-  // 두 콜백의 두 번째 인자는 추천 카드가 「달라지는 점」을 서술한 기준 params다. 카드가
-  // 스스로 넘기므로 이 컴포넌트는 그대로 통과시킨다 — 여기서 채우면 카드가 실제로 본 값과
-  // 어긋날 수 있다.
-  onApplyStrategy?: (
-    recommendation: CandidateRecommendation,
-    simulatedParams: SimulationParams,
-  ) => void;
-  previewStrategyApply?: (
-    recommendation: CandidateRecommendation,
-    simulatedParams: SimulationParams,
-  ) => StrategyApplyPreview;
-  appliedStrategy?: AppliedStrategySnapshot;
-  onUndoStrategy?: () => void;
+
 }
 
 // 결과 화면 오케스트레이터.
 //
-// **IA는 4단이다: 진단 → 추천 → 실행 → 근거.**
-//   ① 현재 계획 진단  — 지금 괜찮은가, 왜 그런가
-//   ② NextLife 추천   — 목표에 가장 가까운 전략과 바뀌는 점
-//   ③ 실행 시점       — 그래서 지금 무엇을 하면 되는가
-//   ④ 계획의 근거     — 위 판정들을 뒷받침하는 자료(접힘)
+// **IA는 진단 → 목표 변경안 비교 → 실행 → 근거다.**
+// 목표 변경안은 사용자가 요청할 때 별도로 계산한다.
 //
 // **③이 접힘 «밖»으로 나온 이유.** 「무엇부터 바꿔야 하나」와 「실행 로드맵」은 사용자가
 // 결과 화면을 떠나기 전 마지막으로 묻는 것 —「그래서 나는 지금 무엇을 하면 되지?」— 에
@@ -109,6 +87,7 @@ interface DashboardSectionProps {
 // 판정·확률·목표 생활비·기말자산을 다른 이름으로 다시 말했고, 「AI 추천 전략」 체크리스트는
 // ②와 다른 축(평생 효용 점수)으로 두 번째 추천을 냈다. 같은 사실은 한 곳에서만 말한다.
 export const DashboardSection: React.FC<DashboardSectionProps> = ({
+  scenarioId,
   params: rawParams,
   result,
   compareResults = [],
@@ -118,21 +97,13 @@ export const DashboardSection: React.FC<DashboardSectionProps> = ({
   monteCarlo,
   monteCarloStatus = 'idle',
   sequenceRisk,
-  strategyOptimization,
-  strategyOptimizationStatus = 'idle',
-  strategyOptimizationError,
-  onApplyStrategy,
-  previewStrategyApply,
-  appliedStrategy,
-  onUndoStrategy,
+  goalChangeParams, onApplyGoalChange, onUndoGoalChange, onConfirmGoalChange, canUndoGoalChange,
 }) => {
   // 세 차트가 이 상태 하나를 공유한다. 처음부터 숨길 시리즈는 없다 — 예전에는 몬테카를로
   // 상위 10% 선을 꺼 두었지만(축이 그 선에 끌려가 주 곡선이 눌렸다) 그 계열 자체가 사라졌다.
   const [hiddenKeys, setHiddenKeys] = React.useState<Record<string, boolean>>({});
   const [compositionChart, setCompositionChart] = React.useState<'income' | 'spending'>('income');
-  // 자산 추이 차트 기본 단순화 모드: 켜지기 전까지는 주식자산/연금자산 breakdown을 숨기고
-  // 자산총액/월생활비만 보여준다. 범례 클릭으로 저장된 hiddenKeys는 그대로 두고 덮어씌우기만 한다.
-  const [showAssetBreakdown, setShowAssetBreakdown] = React.useState(false);
+  const detailsRef = React.useRef<HTMLDetailsElement>(null);
 
   const handleLegendClick = (data: LegendPayload) => {
     const dataKey = data.dataKey;
@@ -141,13 +112,6 @@ export const DashboardSection: React.FC<DashboardSectionProps> = ({
       setHiddenKeys((prev) => ({ ...prev, [key]: !prev[key] }));
     }
   };
-
-  // 간단히 보기에서 내리는 구성 계열. AssetGrowthChart의 BREAKDOWN_KEYS와 «같은 목록»이어야
-  // 한다 — 범례는 그 목록으로 버튼을 빼고 그림은 이 오버레이로 선을 숨기므로, 어긋나면
-  // 눌러도 아무 일도 일어나지 않는 버튼이 생긴다.
-  const assetChartHiddenKeys = showAssetBreakdown
-    ? hiddenKeys
-    : { ...hiddenKeys, 주식자산: true, 연금자산: true, ISA자산: true, 현금: true };
 
   const params: SimulationParams = React.useMemo(() => ({
     ...rawParams,
@@ -225,12 +189,6 @@ export const DashboardSection: React.FC<DashboardSectionProps> = ({
     () => evaluationEngine.analyzeSensitivity(params),
     [evaluationEngine, params]
   );
-  const keyLevers = React.useMemo(
-    () => computeKeyLevers({ sensitivity, pensionGap, shortfall: shortfallReport, recommendation, formatValue }),
-    // formatValue는 매 렌더 새 참조지만 currency에만 의존하므로 통화를 의존성으로 쓴다.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [sensitivity, pensionGap, shortfallReport, recommendation, currency]
-  );
   // 판정의 단일 출처. 폴백을 다시 쌓지 않는다 — 예전에는 simulationSuccessRate ??
   // goalSuccessProbability 두 단계였고, 이 화면 스스로 spendingSuccessRate로 대체하지 말라고
   // 경고했었다(그 지표는 "고갈 여부를 묻지 않는" 다른 값이라 언제나 목표 성공확률보다 관대해서,
@@ -270,17 +228,6 @@ export const DashboardSection: React.FC<DashboardSectionProps> = ({
       : planOutcome.investableDepletionAge !== null
         ? { emoji: '🟡', text: '기준 시나리오는 유지되지만 투자자산 소진에 대비해야 합니다.', tone: 'warning' as const }
         : { emoji: '🟢', text: '기준 시나리오에서는 계획한 생활비와 자산이 유지됩니다.', tone: 'success' as const };
-  // 확률이 왜 그 값인지. 확률만 보여주면 사용자는 언제나 "자산 부족"으로 읽지만, 인출을
-  // 막는 설정(사적연금 최소 인출·자산 하한선) 때문에 자산이 남아도 목표를 못 채우는 계획이
-  // 같은 숫자를 받는다. 그 구분은 explainGoalShortfall이 소유한다.
-  const goalShortfallExplanation = monteCarlo
-    ? explainGoalShortfall({
-      goalFailure: monteCarlo.goalFailure,
-      trials: monteCarlo.trials,
-      params,
-      formatValue,
-    })
-    : undefined;
   const probabilityLabel = currentGoalProbability !== undefined
     ? `${Math.round(currentGoalProbability * 100)}%`
     : monteCarloStatus === 'error' || monteCarloStatus === 'unsupported'
@@ -327,7 +274,7 @@ export const DashboardSection: React.FC<DashboardSectionProps> = ({
 
   return (
     <div className={styles.container}>
-      <DashboardGroup title="현재 계획 진단" description="나는 지금 괜찮은지, 무엇이 가장 취약한지부터 확인하세요.">
+      <DashboardGroup title="현재 계획 진단" description="나는 지금 괜찮은지, 무엇이 가장 취약한지부터 확인하세요." hideHeader>
         <section className={`${styles.planDiagnosis} ${styles[diagnosis.tone]}`} aria-label="현재 계획 분석">
           <div className={styles.diagnosisHeadline}>
             <span aria-hidden="true">{diagnosis.emoji}</span>
@@ -345,6 +292,8 @@ export const DashboardSection: React.FC<DashboardSectionProps> = ({
                   {judged.trials.toLocaleString()}회 중{' '}
                   {judged.goalSuccess.succeeded.toLocaleString()}회가 판정 조건 충족
                   {goalConfidenceLabel !== null && ` · ${goalConfidenceLabel}`}
+                  {goalConfidenceLabel !== null && <><br />신뢰구간은 시행 횟수에 따른 추정의 불확실성을 나타냅니다.</>}
+                  {describeGoalSuccessCriteria(monteCarlo.goalConditions, params.userProfile.expectancy, formatValue) && <><br />판정 조건: {describeGoalSuccessCriteria(monteCarlo.goalConditions, params.userProfile.expectancy, formatValue)}</>}
                 </small>
               )}
             </div>
@@ -355,7 +304,7 @@ export const DashboardSection: React.FC<DashboardSectionProps> = ({
           </div>
           {currentGoalProbability !== undefined && (
             <p className={styles.simulationDisclaimer}>
-              입력한 수익률, 물가, 연금, 수명 및 시장 변동 가정 범위 내의 시뮬레이션 결과이며 실제 미래 결과를 보장하지 않습니다.
+              입력한 가정에 따른 결과이며 미래를 보장하지 않습니다.
             </p>
           )}
           <dl className={styles.currentPlanFacts} aria-label="현재 계획">
@@ -371,7 +320,7 @@ export const DashboardSection: React.FC<DashboardSectionProps> = ({
                 평균값 자체는 계산에서 사라지지 않는다 — metrics.targetSpending은 채점·평가가
                 계속 쓴다. 여기 KPI 자리에서만 내린다.
 
-                구간 전체는 바로 아래 spending-band-note가 그대로 편다. */}
+                구간 전체는 상세 분석에서 확인한다. */}
             <div>
               <dt>{spendingBands.length > 0 ? '은퇴 초기 생활비' : '월 생활비 목표'}</dt>
               <dd>
@@ -390,47 +339,11 @@ export const DashboardSection: React.FC<DashboardSectionProps> = ({
               <dd>{formatValue(terminalAssetDisplay.amount)}</dd>
             </div>
           </dl>
-          {/* 자산 추이 차트는 흔들리지 않는 경로라 결정론 값에서 끝난다. 밝히지 않으면 KPI와
-              차트가 이유 없이 어긋난 채로 남는다. */}
-          {terminalAssetDisplay.trials !== null && (
-            <p className={styles.planFactNote} data-testid="terminal-asset-basis-note">
-              시장 변동을 {terminalAssetDisplay.trials.toLocaleString()}회 반영한 중앙값입니다.
-              변동이 없다고 가정한 기준 수익률 경로에서는{' '}
-              {formatValue(terminalAssetDisplay.deterministicAmount)}입니다.
-            </p>
-          )}
-          {/* 평균이라고만 하면 "그래서 나는 얼마를 쓰는가"에 답하지 못한다. 구간을 그대로 편다. */}
-          {spendingBands.length > 0 && (
-            <p className={styles.planFactNote} data-testid="spending-band-note">
-              연령대별 배분을 적용해 {spendingBands.map((band) => (
-                `${band.fromAge}~${band.toAge ?? params.userProfile.expectancy}세 ${formatValue(band.monthlyAmount)}`
-              )).join(' · ')}으로 계산했습니다.
-            </p>
-          )}
           {monteCarlo && monteCarlo.goalConditions.basis !== 'legacy_plan' && (
             <GoalCoverageNote conditions={monteCarlo.goalConditions} />
           )}
           {judged !== null && judged.hardGoalSuccess !== null && (
             <HardGoalSuccessNote hardGoalSuccess={judged.hardGoalSuccess} />
-          )}
-          {/* **cause로 가르지 않는다.** 목표를 다 달성했는데도 자산은 실제로 고갈된 계획은
-              cause가 'none'이면서(확률이 정말 100%다) 할 말이 있다. 예전에 여기서 cause를
-              보고 잘랐더니 그 문장이 한 번도 화면에 닿지 못했다. 제목도 여기서 적지 않는다 —
-              그 경우에는 「목표를 달성하지 못한 시행의 원인」이 바로 아래 문장을 부정한다.
-              「보여줄지」와 「어떤 제목으로」는 문장을 만든 곳이 함께 정한다. */}
-          {goalShortfallExplanation && goalShortfallExplanation.label !== undefined && (
-            <div className={styles.goalShortfallReason}>
-              <span>{goalShortfallExplanation.label}</span>
-              <p>{goalShortfallExplanation.headline}</p>
-              {/* headline은 지배적인 원인 하나만 말한다. 나머지 원인이 화면 어디에도 남지
-                  않으면 사용자는 무엇을 고쳐야 하는지 구성으로 볼 수 없다. */}
-              {goalShortfallExplanation.breakdown && (
-                <p className={styles.goalShortfallHint}>{goalShortfallExplanation.breakdown}</p>
-              )}
-              {goalShortfallExplanation.hint && (
-                <p className={styles.goalShortfallHint}>{goalShortfallExplanation.hint}</p>
-              )}
-            </div>
           )}
           {/* 사용자가 입력한 적 없는 값이 결과에 들어갔다면 반드시 밝힌다. 예전에는 추천
               체크리스트의 "이미 반영됨" 블록이 이 역할을 했다. */}
@@ -442,6 +355,11 @@ export const DashboardSection: React.FC<DashboardSectionProps> = ({
           {currentGoalProbability === undefined && (
             <p className={styles.deterministicNote}>확률 검증 전에는 기준 시나리오의 생존·생활비 부족 여부만 진단합니다.</p>
           )}
+          <RetirementDelayPreview
+            key={JSON.stringify([scenarioId, rawParams, result.calculatedTargetSpending])}
+            params={rawParams}
+            sustainableMonthly={result.calculatedTargetSpending}
+          />
         </section>
       </DashboardGroup>
 
@@ -459,36 +377,14 @@ export const DashboardSection: React.FC<DashboardSectionProps> = ({
         </GlassCard>
       )}
 
-      <DashboardGroup title="NextLife 추천" description="목표에 가장 가까운 최종 전략과 현재 계획에서 바뀌는 점만 비교합니다.">
-        <StrategyRecommendationCards
-          recommendations={strategyOptimization?.recommendations?.recommendations}
-          primary={strategyOptimization?.recommendations?.primary}
-          // 진단 카드가 방금 보여준 그 숫자를 그대로 넘긴다. 카드가 스스로 다시 계산하면
-          // 같은 화면의 위아래가 다른 확률로 비교하게 된다.
-          currentGoalProbability={currentGoalProbability}
-          status={strategyOptimizationStatus}
-          errorMessage={strategyOptimizationError}
-          unsupportedHardGoals={strategyOptimization?.debug?.unsupportedHardGoals}
-          outcome={strategyOptimization?.outcome}
-          // 「적용하면 달라지는 수치」의 «전». 화면이 들고 있는 result가 아니라 옵티마이저가
-          // 같은 경로에서 낸 현상 유지 후보의 요약이다(baselineOutcome 주석).
-          baselineOutcome={strategyOptimization?.baselineOutcome}
-          sustainableSpendingAdvice={sustainableSpendingAdvice}
-          params={params}
-          formatValue={formatValue}
-          onApplyStrategy={onApplyStrategy}
-          previewStrategyApply={previewStrategyApply}
-          appliedStrategy={appliedStrategy}
-          onUndoStrategy={onUndoStrategy}
-        />
-      </DashboardGroup>
+      {goalChangeParams && onApplyGoalChange && onUndoGoalChange && onConfirmGoalChange && (
+        <GoalChangeSuggestions key={JSON.stringify(goalChangeParams)} params={goalChangeParams} onApply={onApplyGoalChange} onUndo={onUndoGoalChange} onConfirm={onConfirmGoalChange} canUndo={!!canUndoGoalChange} />
+      )}
 
-        <DashboardGroup title="실행 시점" description="무엇부터 손대야 하는지와, 나이별로 무슨 일이 일어나는지 확인하세요.">
+        <DashboardGroup title="실행 시점" description="무엇부터 손대야 하는지와, 나이별로 무슨 일이 일어나는지 확인하세요." hideHeader>
           {/* 인출 전략보다 위에 둔다. 이유는 computeKeyLevers 주석 참고 — 매도 순서·인출
               개시 나이는 이 계획에서 다섯 번째로 중요한 레버인데, 예전에는 그것이 실행
               계획의 첫 카드였다. */}
-          <KeyLeversCard levers={keyLevers} />
-
           {/* 실행 로드맵은 **현재 계획 기준**이다. computeExecutionRoadmap에 추천안을
               넘기지 않으므로 getIdentityPlan(현재 설정)으로 폴백한다 — 이 화면의 다른
               모든 숫자와 같은 계획을 그려야 마일스톤과 고갈 시점이 어긋나지 않는다
@@ -501,13 +397,15 @@ export const DashboardSection: React.FC<DashboardSectionProps> = ({
               planAssetStatus
             )}
             isRecommendedPlan={false}
+            yearlyResults={result.yearlyResults}
+            currency={currency}
           />
         </DashboardGroup>
 
       {/* ④ 근거. 위 판정들을 뒷받침하는 자료만 담는다 — 판정을 다시 내리지 않는다.
           한 번 열면 끝까지 보이도록 안쪽에 접힘을 두지 않는다(예전에는 여기서 두 번 더
           열어야 세금 표에 닿았다). */}
-      <details className={styles.detailedAnalysis}>
+      <details ref={detailsRef} className={styles.detailedAnalysis}>
         <summary>
           <span className={styles.detailedAnalysisHeading}>
             {/* 부제에 아래 그룹 제목을 그대로 나열하지 않는다 — 같은 문자열이 summary와
@@ -527,19 +425,17 @@ export const DashboardSection: React.FC<DashboardSectionProps> = ({
               params={params}
               result={result}
               compareResults={compareResults}
-              hiddenKeys={assetChartHiddenKeys}
+              hiddenKeys={hiddenKeys}
               onLegendClick={handleLegendClick}
               caption={captions.assetGrowth}
-              showBreakdown={showAssetBreakdown}
-              onToggleBreakdown={() => setShowAssetBreakdown((v) => !v)}
               planOutcome={planOutcome}
               monteCarlo={monteCarloForDisplay}
             />
-            <div className={styles.chartTabs} role="tablist" aria-label="현금흐름 차트 선택">
-              <button type="button" role="tab" aria-selected={compositionChart === 'income'} onClick={() => setCompositionChart('income')}>소득 구성</button>
-              <button type="button" role="tab" aria-selected={compositionChart === 'spending'} onClick={() => setCompositionChart('spending')}>지출 구성</button>
+            <div className={styles.chartTabs} role="group" aria-label="현금흐름 차트 선택">
+              <button type="button" aria-pressed={compositionChart === 'income'} onClick={() => setCompositionChart('income')}>소득 구성</button>
+              <button type="button" aria-pressed={compositionChart === 'spending'} onClick={() => setCompositionChart('spending')}>지출 구성</button>
             </div>
-            <div role="tabpanel">
+            <div>
               {compositionChart === 'income' ? (
                 <IncomeCompositionChart
                   params={params}
@@ -763,13 +659,24 @@ function HardGoalSuccessNote({ hardGoalSuccess }: { hardGoalSuccess: HardGoalSuc
   );
 }
 
-function DashboardGroup({ title, description, children }: { title: string; description: string; children: ReactNode }) {
+function DashboardGroup({ title, description, children, hideHeader = false }: {
+  title: string;
+  description: string;
+  children: ReactNode;
+  hideHeader?: boolean;
+}) {
   return (
-    <section className={styles.dashboardGroup} aria-labelledby={`dashboard-${title}`}>
-      <header className={styles.groupHeader}>
-        <h2 id={`dashboard-${title}`} className={styles.groupTitle}>{title}</h2>
-        <p className={styles.groupDescription}>{description}</p>
-      </header>
+    <section
+      className={styles.dashboardGroup}
+      aria-label={hideHeader ? title : undefined}
+      aria-labelledby={hideHeader ? undefined : `dashboard-${title}`}
+    >
+      {!hideHeader && (
+        <header className={styles.groupHeader}>
+          <h2 id={`dashboard-${title}`} className={styles.groupTitle}>{title}</h2>
+          <p className={styles.groupDescription}>{description}</p>
+        </header>
+      )}
       <div className={styles.groupContent}>{children}</div>
     </section>
   );

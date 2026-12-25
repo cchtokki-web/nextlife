@@ -16,6 +16,7 @@ interface HookProps {
   activeScenarioId: string | null;
   analyzedAt: string | null;
   params: SimulationParams;
+  blocked?: boolean;
 }
 
 let buildRequest: (params: SimulationParams) => AnalysisRequest;
@@ -29,6 +30,7 @@ function render(
       isLoaded: props.isLoaded,
       activeScenarioId: props.activeScenarioId,
       analyzedAt: props.analyzedAt,
+      blocked: props.blocked ?? false,
       buildRequest: () => buildRequest(props.params),
       onRestore,
     }),
@@ -199,5 +201,39 @@ describe('useAnalysisRequest — 시나리오 전환', () => {
 
     rerender({ isLoaded: true, activeScenarioId: 's1', analyzedAt: ANALYZED_AT, params: first });
     expect(result.current.request!.params).toBe(first);
+  });
+});
+
+describe('useAnalysisRequest — readOnly(blocked) 차단', () => {
+  test('기존 분석 요청이 있어도 blocked면 요청을 세우지 않고 복원하지 않는다', () => {
+    const params = paramsWithAge(51);
+    const onRestore = vi.fn();
+    const { result } = render({
+      isLoaded: true, activeScenarioId: 's1', analyzedAt: ANALYZED_AT, params, blocked: true,
+    }, onRestore);
+
+    expect(result.current.request).toBeNull();
+    expect(buildRequest).not.toHaveBeenCalled();
+    expect(onRestore).not.toHaveBeenCalled();
+  });
+
+  test('차단 중에는 이미 세워진 요청도 비우고, 차단 해제 후 정상 분석 요청을 복원한다', () => {
+    const params = paramsWithAge(51);
+    const onRestore = vi.fn();
+    const { result, rerender } = render({
+      isLoaded: true, activeScenarioId: 's1', analyzedAt: ANALYZED_AT, params,
+    }, onRestore);
+    expect(result.current.request!.params).toBe(params);
+
+    rerender({
+      isLoaded: true, activeScenarioId: 's1', analyzedAt: ANALYZED_AT, params, blocked: true,
+    });
+    expect(result.current.request).toBeNull();
+
+    rerender({
+      isLoaded: true, activeScenarioId: 's1', analyzedAt: ANALYZED_AT, params,
+    });
+    expect(result.current.request!.params).toBe(params);
+    expect(onRestore).toHaveBeenCalledWith('s1', params);
   });
 });

@@ -199,6 +199,12 @@ describe('renderStrategyRecommendationSection', () => {
     reason: '목표 달성 확률을 가장 우선했습니다.',
   };
 
+  test('현재 계획보다 나은 추천이 없으면 보고서에 안내한다', () => {
+    expect(renderStrategyRecommendationSection({ recommendations: [stable], status: 'done', currentGoalProbability: 0.8, params, formatValue })).toContain('검증된 추천 후보 중 현재 계획보다 목표 달성 확률이 높은 전략을 찾지 못했습니다.');
+    expect(renderStrategyRecommendationSection({ recommendations: [stable], status: 'done', currentGoalProbability: 0.6, params, formatValue })).toContain('안정형');
+    expect(renderStrategyRecommendationSection({ recommendations: [stable], status: 'running', currentGoalProbability: 0.8, params, formatValue })).not.toBe('');
+  });
+
   test('페르소나 카드와 달라지는 점을 싣는다', () => {
     const html = renderStrategyRecommendationSection({
       recommendations: [balanced], status: 'done', params, formatValue,
@@ -341,6 +347,9 @@ describe('renderStrategyRecommendationSection', () => {
     });
 
     expect(html).toContain('자산 고갈 방지');
+    expect(html).toContain('생활비와 은퇴 전 적립액을 점검');
+    expect(html).toContain('조정 후 다시 분석해야 결과를 알 수 있습니다');
+    expect(html).not.toContain('조정하면 후보를 찾을 수 있습니다');
     expect(html).not.toContain('입력만으로는 비교할 전략을 만들지 못했습니다');
   });
 
@@ -361,7 +370,7 @@ describe('renderStrategyRecommendationSection', () => {
       },
     });
 
-    expect(html).toContain('어떤 전략으로도 목표에 도달하지 못합니다');
+    expect(html).toContain('추천된 전략의 목표 달성 확률이 0%입니다');
     expect(html).toContain('전략 12개를 검증했지만');
     expect(html).toContain('지속 가능한 월 생활비');
     // **그 금액이 어느 세계의 값인지 밝힌다.** 결정론 이진탐색의 한계값이라 리포트 앞장의
@@ -380,7 +389,7 @@ describe('renderStrategyRecommendationSection', () => {
       sustainableSpendingAdvice: null,
     });
 
-    expect(html).toContain('어떤 전략으로도 목표에 도달하지 못합니다');
+    expect(html).toContain('추천된 전략의 목표 달성 확률이 0%입니다');
     expect(html).not.toContain('지속 가능한 월 생활비');
     // 금액이 없으면 그 금액을 설명하는 문장도 서지 않는다.
     expect(html).not.toContain('권장 생활비를 의미하지 않습니다');
@@ -448,6 +457,8 @@ describe('renderSensitivityTableSection', () => {
         endingAssets: 5000000000, endingAssetsDelta: 2500000000, unmetSpendingYears: 0, hardViolations: [] },
     ];
     const html = renderSensitivityTableSection(scenarios);
+    expect(html).toContain('수익률·물가·은퇴 시점 중 한 가지만 바꾸어');
+    expect(html).toContain('시장 변동을 반복한 확률이 아닌');
     expect(html).toContain('수익률 -2%p');
     expect(html).toContain('82세');
     expect(html).toContain('수익률 +2%p');
@@ -658,6 +669,12 @@ describe('renderSensitivityTableSection', () => {
 // 거치는 동안 잘리지 않고 살아남는가다 — 화면 쪽 KeyLeversCard.test.tsx와 나란히 "같은 core
 // 출력이 두 렌더 표면 모두에 도달하는가"를 검증한다.
 describe('renderKeyLeversSection', () => {
+  test('검토 순서를 영향 크기 순위로 오인하지 않도록 설명한다', () => {
+    const html = renderKeyLeversSection([{ key: 'retirementAge', title: '은퇴 시점', detail: '기준 계획과 비교' }]);
+    expect(html).toContain('조정 가능성과 검토 순서');
+    expect(html).toContain('영향 크기 순위는 아닙니다');
+    expect(html).not.toContain('아래로 갈수록 효과가 작습니다');
+  });
   const won = (v: number) => `${Math.round(v / 10000).toLocaleString()}만원`;
   const noSensitivityScenarios: KeyLeversInput['sensitivity'] = {
     scenarios: [], frozenMonthlySpending: 2230000, baselineDepletionAge: null,
@@ -811,6 +828,8 @@ describe('renderPlanVerdictSection', () => {
 
     expect(html).toContain('1,000회 중');
     expect(html).toContain('95% 신뢰구간');
+    expect(html).toContain('시행 횟수에 따른 추정의 불확실성');
+    expect(html).toContain('판정 조건:');
   });
 
   // 구간이 시행 수를 «실제로» 반영하는지 본다. 고정 문자열을 붙였다면 두 렌더가 같아진다.
@@ -1127,6 +1146,13 @@ describe('renderMonteCarloSection', () => {
   // 개별 실패를 무시하고 나머지 리포트는 계속 만든다(computeSensitivityAnalysis와 같은 관례).
   test('몬테카를로 결과가 없으면 빈 문자열을 반환한다', () => {
     expect(renderMonteCarloSection(undefined, sequenceRisk, mcParams)).toBe('');
+  });
+
+  test('자산 차트의 중앙값과 기준 수익률 경로를 구분한다', () => {
+    const html = renderMonteCarloSection(monteCarlo, sequenceRisk, mcParams);
+    expect(html).toContain('나이별 중앙값은 서로 다른 시행에서 올 수');
+    expect(html).toContain('그렇지 않으면 기준 수익률 경로');
+    expect(html).not.toContain('총 자산액 곡선은 흔들리지 않는다고');
   });
 
   // 요구 ④: 리포트도 화면과 같은 구간을 인쇄해야 한다. 1000회 기준 독립 계산.

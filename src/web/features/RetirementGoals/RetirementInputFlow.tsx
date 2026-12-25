@@ -17,7 +17,10 @@ import { AgeField } from '../StrategySettings/AgeField';
 import { AGE_MAX, EXPECTANCY_MAX } from '../StrategySettings/ageInput';
 import { retirementGoalDefinition } from './goalCatalog';
 import { RetirementGoalSelector, type GoalFocusRequest } from './RetirementGoalSelector';
-import { GoalSimulationImpact } from './GoalSimulationImpact';
+import { HousingBudgetCheck } from './HousingBudgetCheck';
+import { useNumericDraft } from '../../components/fields/numericDraft';
+import InputField from '../../components/InputField';
+import { refreshAgeFromBirthYear } from '../../../core/usecases/investmentTracking/refreshAgeFromBirthYear';
 
 interface RetirementInputFlowProps {
   params: SimulationParams;
@@ -43,6 +46,26 @@ const STEPS = [
 ] as const;
 
 const GOAL_STEP = 2;
+
+function BirthYearField({ params, onChangeParams }: Pick<RetirementInputFlowProps, 'params' | 'onChangeParams'>) {
+  const currentYear = new Date().getFullYear();
+  const draft = useNumericDraft<number | undefined>({
+    value: params.birthYear,
+    format: (year) => year === undefined ? '' : String(year),
+    parse: (raw) => {
+      if (!/^\d{4}$/.test(raw)) return null;
+      const year = Number(raw);
+      return year <= currentYear - 1 && year >= currentYear - AGE_MAX ? year : null;
+    },
+    onCommit: (birthYear) => onChangeParams((previous) =>
+      refreshAgeFromBirthYear({ ...previous, birthYear }, currentYear)),
+  });
+  return (
+    <InputField label="출생연도" type="number" inputMode="numeric" placeholder="예: 1980"
+      min={currentYear - AGE_MAX} max={currentYear - 1}
+      value={draft.value} onChange={draft.onChange} onBlur={draft.onBlur} />
+  );
+}
 
 export function RetirementInputFlow({
   params, onChangeParams, onStartAnalysis, analysisIsCurrent = false,
@@ -181,12 +204,8 @@ export function RetirementInputFlow({
               분석 기간을 정하는 기본 정보만 입력해 주세요. 은퇴 나이는 목표 단계에서 정합니다.
             </p>
           </div>
-          <div className="grid grid-cols-2 gap-3">
-            <AgeField
-              label="현재 나이" suffixText="세" max={AGE_MAX}
-              value={params.userProfile.currentAge}
-              onChangeAge={(age) => setProfileAge('currentAge', age)}
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <BirthYearField params={params} onChangeParams={onChangeParams} />
             <AgeField
               label="기대수명" suffixText="세" max={EXPECTANCY_MAX}
               value={params.userProfile.expectancy}
@@ -216,7 +235,10 @@ export function RetirementInputFlow({
             focusGoal={focusGoal}
             onChange={(nextGoals) => onChangeParams(applyRetirementGoals(params, nextGoals))}
           />
-          <GoalSimulationImpact goals={goals} params={params} />
+          {goals.some(({ type }) => type === 'HOUSING_STABILITY') && (
+            <HousingBudgetCheck key={params.displayCurrency} currency={params.displayCurrency}
+              startAge={params.userProfile.currentAge} endAge={params.userProfile.expectancy} />
+          )}
         </section>
       )}
     </div>

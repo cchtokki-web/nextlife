@@ -33,7 +33,7 @@ function credentialsAuthorize(options: NextAuthOptions): AuthorizeFn {
 }
 
 beforeEach(() => {
-  vi.stubEnv('NEXTAUTH_SECRET', 'test-secret');
+  vi.stubEnv('NEXTAUTH_SECRET', 'test-only-secret-with-more-than-32-characters');
 });
 
 afterEach(() => {
@@ -121,9 +121,10 @@ describe('authOptions — 프로덕션 모드', () => {
     });
   });
 
-  test('재발급한 새 키가 맞을 때만 기존 데이터를 트랜잭션으로 초기화한다', async () => {
+  test('기존 대기 계정은 로그인하되 데이터를 보존한다', async () => {
     const authOptions = await loadAuthOptions(false);
     const { prisma } = await import('@/infrastructure/db/prisma');
+    vi.clearAllMocks();
     const bcrypt = (await import('bcrypt')).default;
     vi.mocked(prisma.user.findUnique).mockResolvedValue({
       id: 'user-1',
@@ -143,23 +144,22 @@ describe('authOptions — 프로덕션 모드', () => {
     });
     vi.mocked(bcrypt.compare).mockResolvedValueOnce(true as never);
 
-    await credentialsAuthorize(authOptions)({ email: 'user@example.com', securityKey: 'NEW234' });
+    await expect(credentialsAuthorize(authOptions)({ email: 'user@example.com', securityKey: 'NEW234' }))
+      .resolves.toMatchObject({ id: 'user-1', securityKeyResetPending: true });
 
-    expect(prisma.scenario.deleteMany).toHaveBeenCalledWith({ where: { userId: 'user-1' } });
-    expect(prisma.user.update).toHaveBeenCalledWith({
-      where: { id: 'user-1' },
-      data: {
-        securityKeyResetPending: false,
-        simulationData: null,
-        e2eeEnabledAt: null,
-        lastActiveScenarioId: null,
-        compareScenarioIds: null,
-      },
-    });
-    expect(prisma.verificationToken.deleteMany).toHaveBeenCalledWith({
-      where: { identifier: 'user@example.com' },
-    });
-    expect(prisma.$transaction).toHaveBeenCalled();
+    expect(prisma.scenario.deleteMany).not.toHaveBeenCalled();
+    expect(prisma.user.update).not.toHaveBeenCalled();
+    expect(prisma.verificationToken.deleteMany).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  test('대기 상태는 로그인 사용자에서 JWT와 세션까지 전달된다', async () => {
+    const options = await loadAuthOptions(false);
+    const jwt = options.callbacks!.jwt!;
+    const session = options.callbacks!.session!;
+    const token = await jwt({ token: {}, user: { id: 'user-1', securityKeyResetPending: true } } as never);
+    const result = await session({ session: { user: { id: '' }, expires: '' }, token } as never);
+    expect(result).toMatchObject({ user: { securityKeyResetPending: true } });
   });
 
   test('세션 전략은 jwt다(proxy의 getToken이 이 전제 위에서 동작한다)', async () => {

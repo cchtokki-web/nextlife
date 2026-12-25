@@ -188,6 +188,13 @@ export type LegacyFieldCategory = 'FACT' | 'GOAL' | 'STRATEGY';
 
 /** Exhaustive top-level classification; mixed `userProfile` fields are split by the adapter. */
 export const LEGACY_SIMULATION_FIELD_CLASSIFICATION = {
+  autoUpdateEtfPrices: 'FACT',
+  autoUpdateEtfReturns: 'FACT',
+  categoryYieldRates: 'FACT',
+  categoryCustomYieldRates: 'FACT',
+  categoryYieldMode: 'FACT',
+  birthYear: 'FACT',
+  investmentBaseline: 'FACT',
   userProfile: 'GOAL',
   retirementGoals: 'GOAL',
   assets: 'FACT',

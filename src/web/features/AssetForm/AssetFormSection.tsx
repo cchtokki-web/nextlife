@@ -10,6 +10,7 @@ import { Plus, Trash2, Wallet, Landmark, PiggyBank, DollarSign, ExternalLink, Ch
 import { predefinedAssets } from './predefinedAssets';
 import { ReturnBreakdownHint } from './ReturnBreakdownHint';
 import { YieldPresetHelper } from './YieldPresetHelper';
+import { matchedYieldPreset, YIELD_PRESET_RATES, INVESTMENT_CATEGORIES, categoryYieldRate, applyToMarketAccount } from '../../../core/usecases/scenario/applyYieldPreset';
 import { initialParams } from '../../../infrastructure/storage/localStore';
 import { resolveStrategy } from '../../../core/usecases/strategy/compileStrategy';
 import {
@@ -92,6 +93,7 @@ export const AssetFormSection: React.FC<AssetFormSectionProps> = ({ params: rawP
   const [expandedIsa, setExpandedIsa] = useState<Record<string, boolean>>({});
   const [fetchingPriceMap, setFetchingPriceMap] = useState<Record<string, boolean>>({});
   const [fetchingInfoMap, setFetchingInfoMap] = useState<Record<string, boolean>>({});
+  const [assetInfoErrors, setAssetInfoErrors] = useState<Record<string, { ticker: string; message: string } | undefined>>({});
   const [focusedAssetId, setFocusedAssetId] = useState<string | null>(null);
   const [realtimeSuggestions, setRealtimeSuggestions] = useState<Record<string, StockSuggestion[]>>({});
   const [isSearching, setIsSearching] = useState<Record<string, boolean>>({});
@@ -175,31 +177,47 @@ export const AssetFormSection: React.FC<AssetFormSectionProps> = ({ params: rawP
     }
   };
 
-  const fetchAssetInfo = async (id: string, ticker: string) => {
+  const fetchAssetInfo = async (id: string, ticker: string, selectedValues?: { totalReturn: number; dividendYield: number }) => {
     if (!ticker || ticker === 'NEW') return;
+    const requested = params.assets.filter((asset) => asset.id === id);
+    if (requested.length !== 1) return;
+    if (!selectedValues && requested[0].ticker !== ticker) return;
+    const originalReturn = selectedValues?.totalReturn ?? requested[0].totalReturn;
+    const originalDividend = selectedValues?.dividendYield ?? requested[0].dividendYield;
+    const originalAuto = selectedValues ? false : requested[0].autoHistoricalReturn === true;
     setFetchingInfoMap((prev) => ({ ...prev, [id]: true }));
+    setAssetInfoErrors((prev) => ({ ...prev, [id]: undefined }));
     try {
       const res = await fetch(`/api/stock-info?ticker=${encodeURIComponent(ticker)}`);
-      if (res.ok) {
-        const data = await res.json();
-        if (data.totalReturn !== undefined || data.dividendYield !== undefined) {
+      if (!res.ok) throw new Error('조회 실패');
+      const data: unknown = await res.json();
+      if (data && typeof data === 'object' && 'totalReturn' in data && 'dividendYield' in data
+        && typeof data.totalReturn === 'number' && Number.isFinite(data.totalReturn)
+        && typeof data.dividendYield === 'number' && Number.isFinite(data.dividendYield)) {
+          const { totalReturn, dividendYield } = data;
           onChangeParams((prevParams: SimulationParams) => {
+            if (prevParams.assets.filter((asset) => asset.id === id).length !== 1) return prevParams;
+            let changed = false;
             const updated = prevParams.assets.map((asset) => {
-              if (asset.id === id) {
+              if (asset.id === id && asset.ticker === ticker
+                && asset.totalReturn === originalReturn && asset.dividendYield === originalDividend
+                && (asset.autoHistoricalReturn === true) === originalAuto) {
+                changed = true;
                 return {
                   ...asset,
-                  ...(data.totalReturn !== undefined && { totalReturn: data.totalReturn }),
-                  ...(data.dividendYield !== undefined && { dividendYield: data.dividendYield }),
+                  totalReturn,
+                  dividendYield,
+                  ...(asset.autoHistoricalReturn ? { autoHistoricalReturn: false } : {}),
                 };
               }
               return asset;
             });
-            return { ...prevParams, assets: updated, yieldPreset: 'custom' };
+            return changed ? { ...prevParams, assets: updated, yieldPreset: 'custom' } : prevParams;
           });
-        }
-      }
+      } else throw new Error('수익률 자료 누락');
     } catch (err) {
       console.error('Failed to fetch asset info:', err);
+      setAssetInfoErrors((prev) => ({ ...prev, [id]: { ticker, message: '수익률을 조회하지 못했습니다. 기존 입력값을 유지합니다.' } }));
     } finally {
       setFetchingInfoMap((prev) => ({ ...prev, [id]: false }));
     }
@@ -300,16 +318,19 @@ export const AssetFormSection: React.FC<AssetFormSectionProps> = ({ params: rawP
   // 3. Investment Assets actions
   const handleAddCustomAsset = () => {
     const newId = createEntityId('asset');
+    const selectedPreset = matchedYieldPreset(params);
     
     const newAsset: InvestmentAsset = {
       id: newId,
       type: 'etf',
+      ...(params.autoUpdateEtfReturns ? { autoHistoricalReturn: true } : {}),
       ticker: 'NEW',
       name: '신규 자산',
       quantity: 0,
       averagePrice: 0,
-      totalReturn: 8, // 예전 성장률 6 + 배당 2 (총수익률 표기로 이관)
-      dividendYield: 2,
+      totalReturn: selectedPreset ? YIELD_PRESET_RATES[selectedPreset].stockGrowth : 8,
+      dividendYield: selectedPreset ? 2 * YIELD_PRESET_RATES[selectedPreset].stockGrowth / 8 : 2,
+      category: 'other',
       contributionPeriod: 'daily',
       contributionAmount: 0,
       monthlyContribution: 0,
@@ -357,9 +378,25 @@ export const AssetFormSection: React.FC<AssetFormSectionProps> = ({ params: rawP
                 };
               }
             }
-            return { ...asset, [key]: value };
+            if (key === 'category') {
+              const mode = prevParams.categoryYieldMode;
+              const preset = !prevParams.autoUpdateEtfReturns && mode !== 'custom'
+                ? mode === 'conservative' || mode === 'base' || mode === 'aggressive' ? mode : matchedYieldPreset(prevParams)
+                : undefined;
+              const category = value as InvestmentAsset['category'];
+              const customRate = prevParams.categoryYieldMode === 'custom' && category ? prevParams.categoryCustomYieldRates?.[category] : undefined;
+              return { ...(typeof customRate === 'number' ? applyToMarketAccount(asset, customRate) : preset ? applyToMarketAccount(asset, categoryYieldRate(prevParams, category, preset)) : asset), category };
+            }
+            return { ...asset, [key]: value,
+              ...(key === 'totalReturn' && asset.autoHistoricalReturn && !prevParams.autoUpdateEtfReturns ? { autoHistoricalReturn: false } : {}) };
           } else {
-            return { ...asset, ...updates };
+            const selectedPreset = matchedYieldPreset(prevParams);
+            return { ...asset, ...updates,
+              ...('ticker' in updates && updates.ticker !== asset.ticker ? { category: updates.category ?? 'other' } : {}),
+              ...(selectedPreset && updates.type === 'etf' && 'ticker' in updates
+                ? { totalReturn: YIELD_PRESET_RATES[selectedPreset].stockGrowth } : {}),
+              ...(prevParams.autoUpdateEtfReturns && (updates.type ?? asset.type) === 'etf' ? { autoHistoricalReturn: true }
+                : (('totalReturn' in updates || 'ticker' in updates) && asset.autoHistoricalReturn ? { autoHistoricalReturn: false } : {})) };
           }
         }
         return asset;
@@ -367,7 +404,7 @@ export const AssetFormSection: React.FC<AssetFormSectionProps> = ({ params: rawP
       const isGrowthRateChanged = typeof updates === 'string'
         ? updates === 'totalReturn'
         : 'totalReturn' in updates;
-      const presetUpdate = isGrowthRateChanged ? { yieldPreset: 'custom' as const } : {};
+      const presetUpdate = isGrowthRateChanged ? { yieldPreset: 'custom' as const, categoryYieldMode: undefined } : {};
       return { ...prevParams, assets: updated, ...presetUpdate };
     });
   };
@@ -554,13 +591,15 @@ export const AssetFormSection: React.FC<AssetFormSectionProps> = ({ params: rawP
             currency: pa.currency,
             totalReturn: pa.totalReturn,
             dividendYield: pa.dividendYield,
+            category: 'category' in pa ? pa.category : 'other',
           });
-          fetchAssetInfo(id, pa.ticker);
-          fetchAssetPrice(id, pa.ticker);
+          if (pa.type !== 'etf') fetchAssetInfo(id, pa.ticker, { totalReturn: pa.totalReturn, dividendYield: pa.dividendYield });
+          if (pa.type !== 'etf') fetchAssetPrice(id, pa.ticker);
         } else if (type === 'pension') {
           handleUpdatePrivatePension(id, {
             name: pa.name,
             ticker: pa.ticker,
+            category: 'category' in pa ? pa.category : 'other',
             currency: pa.currency,
             totalReturn: pa.totalReturn,
           });
@@ -569,6 +608,7 @@ export const AssetFormSection: React.FC<AssetFormSectionProps> = ({ params: rawP
           handleUpdateIsaAccount(id, {
             name: pa.name,
             ticker: pa.ticker,
+            category: 'category' in pa ? pa.category : 'other',
             currency: pa.currency,
             totalReturn: pa.totalReturn,
           });
@@ -761,11 +801,12 @@ export const AssetFormSection: React.FC<AssetFormSectionProps> = ({ params: rawP
                                         currency: pa.currency,
                                         totalReturn: pa.totalReturn,
                                         dividendYield: pa.dividendYield,
+                                        category: 'category' in pa ? pa.category : 'other',
                                       });
                                       setFocusedAssetId(null);
                                       setAutocompleteIndex(-1);
-                                      fetchAssetInfo(asset.id, pa.ticker);
-                                      fetchAssetPrice(asset.id, pa.ticker);
+                                      if (pa.type !== 'etf') fetchAssetInfo(asset.id, pa.ticker, { totalReturn: pa.totalReturn, dividendYield: pa.dividendYield });
+                                      if (pa.type !== 'etf') fetchAssetPrice(asset.id, pa.ticker);
                                       setTimeout(() => { isSelectingRef.current[asset.id] = false; }, 200);
                                     }}
                                   >
@@ -785,6 +826,12 @@ export const AssetFormSection: React.FC<AssetFormSectionProps> = ({ params: rawP
                           })()
                         )}
                       </div>
+                      <SelectField
+                        label="수익률 카테고리"
+                        value={asset.category ?? ''}
+                        onChange={(e) => handleUpdateAsset(asset.id, 'category', e.target.value)}
+                        options={asset.category ? INVESTMENT_CATEGORIES : [{ value: '', label: '미분류 (기존 설정)' }, ...INVESTMENT_CATEGORIES]}
+                      />
                       <SelectField
                         label="통화(Currency)"
                         value={asset.currency}
@@ -809,107 +856,6 @@ export const AssetFormSection: React.FC<AssetFormSectionProps> = ({ params: rawP
                         value={asset.quantity}
                         onChangeValue={(quantity) => handleUpdateAsset(asset.id, 'quantity', quantity)}
                       />
-                      <div className={styles.priceInputWrapper}>
-                        <div className={styles.priceInputGrow}>
-                          <AmountField
-                            label="현재 단가"
-                            maximumFractionDigits={2}
-                            value={asset.averagePrice}
-                            onChangeValue={(price) => handleUpdateAsset(asset.id, 'averagePrice', price)}
-                            suffixText={asset.currency === 'KRW' ? '원' : asset.currency}
-                          />
-                        </div>
-                        <button
-                          type="button"
-                          className={`${compStyles.button} ${compStyles.buttonSecondary} ${styles.priceFetchButton}`}
-                          onClick={() => fetchAssetPrice(asset.id, asset.ticker)}
-                          disabled={fetchingPriceMap[asset.id] || asset.ticker === 'NEW'}
-                          title="실시간 단가 조회"
-                        >
-                          <RefreshCw
-                            size={22}
-                            className={fetchingPriceMap[asset.id] ? styles.spinner : ''}
-                          />
-                        </button>
-                      </div>
-                      <InputField
-                        label="총 취득원가"
-                        // "현재 단가"는 시세 조회 버튼이 시장가로 덮어쓰므로 취득원가가 아니다.
-                        // 양도소득세는 (매도액 − 취득원가)에 붙으므로 별도 입력이 필요하다.
-                        // 비워 두면 지금까지의 평가차익을 과세하지 않는다 — 확정되지 않은
-                        // 숫자를 지어내는 대신 사용자가 알려주지 않은 부분에 세금을 물리지 않는다.
-                        labelSecondary="비우면 지금까지의 평가차익에 세금을 매기지 않습니다"
-                        type="text"
-                        inputMode="decimal"
-                        value={
-                          asset.acquisitionCostBasis === undefined
-                            ? ''
-                            : asset.acquisitionCostBasis.toLocaleString()
-                        }
-                        placeholder={(asset.quantity * asset.averagePrice).toLocaleString()}
-                        onChange={(e) => {
-                          const rawValue = e.target.value.replace(/,/g, '');
-                          if (rawValue === '') {
-                            handleUpdateAsset(asset.id, 'acquisitionCostBasis', undefined);
-                            return;
-                          }
-                          const numValue = Number(rawValue);
-                          if (!isNaN(numValue)) {
-                            handleUpdateAsset(asset.id, 'acquisitionCostBasis', numValue);
-                          }
-                        }}
-                        suffixText={asset.currency === 'KRW' ? '원' : asset.currency}
-                      />
-                      <div className={styles.returnFieldGroup}>
-                        <div className={styles.priceInputWrapper}>
-                          <div className={styles.priceInputGrow}>
-                            <NumberField
-                              label="연 총수익률"
-                              step="0.1"
-                              value={asset.totalReturn}
-                              onChangeValue={(rate) => handleUpdateAsset(asset.id, 'totalReturn', rate)}
-                              suffixText="%"
-                            />
-                          </div>
-                          <button
-                            type="button"
-                            className={`${compStyles.button} ${compStyles.buttonSecondary} ${styles.priceFetchButton}`}
-                            onClick={() => fetchAssetInfo(asset.id, asset.ticker)}
-                            disabled={fetchingInfoMap[asset.id] || asset.ticker === 'NEW'}
-                            title="실시간 성장률/배당률 조회"
-                          >
-                            <RefreshCw
-                              size={22}
-                              className={fetchingInfoMap[asset.id] ? styles.spinner : ''}
-                            />
-                          </button>
-                        </div>
-                        <div className={styles.priceInputWrapper}>
-                          <div className={styles.priceInputGrow}>
-                            <NumberField
-                              label="연 배당률"
-                              step="0.1"
-                              maximumFractionDigits={1}
-                              value={asset.dividendYield}
-                              onChangeValue={(rate) => handleUpdateAsset(asset.id, 'dividendYield', rate)}
-                              suffixText="%"
-                            />
-                          </div>
-                          <button
-                            type="button"
-                            className={`${compStyles.button} ${compStyles.buttonSecondary} ${styles.priceFetchButton}`}
-                            onClick={() => fetchAssetInfo(asset.id, asset.ticker)}
-                            disabled={fetchingInfoMap[asset.id] || asset.ticker === 'NEW'}
-                            title="실시간 성장률/배당률 조회"
-                          >
-                            <RefreshCw
-                              size={22}
-                              className={fetchingInfoMap[asset.id] ? styles.spinner : ''}
-                            />
-                          </button>
-                        </div>
-                        <ReturnBreakdownHint totalReturn={asset.totalReturn} dividendYield={asset.dividendYield} />
-                      </div>
                       <SelectField
                         label="적립 주기"
                         value={asset.contributionPeriod || 'monthly'}
@@ -1003,6 +949,115 @@ export const AssetFormSection: React.FC<AssetFormSectionProps> = ({ params: rawP
                           ]}
                         />
                       )}
+                      <div className={styles.priceInputWrapper}>
+                        <div className={styles.priceInputGrow}>
+                          <AmountField
+                            label="현재 단가"
+                            maximumFractionDigits={2}
+                            value={asset.averagePrice}
+                            readOnly={asset.type === 'etf'}
+                            onChangeValue={(price) => handleUpdateAsset(asset.id, 'averagePrice', price)}
+                            suffixText={asset.currency === 'KRW' ? '원' : asset.currency}
+                          />
+                        </div>
+                        {asset.type !== 'etf' && <button
+                          type="button"
+                          className={`${compStyles.button} ${compStyles.buttonSecondary} ${styles.priceFetchButton}`}
+                          onClick={() => fetchAssetPrice(asset.id, asset.ticker)}
+                          disabled={fetchingPriceMap[asset.id] || asset.ticker === 'NEW'}
+                          title="실시간 단가 조회"
+                        >
+                          <RefreshCw
+                            size={22}
+                            className={fetchingPriceMap[asset.id] ? styles.spinner : ''}
+                          />
+                        </button>}
+                      </div>
+                      <InputField
+                        label="총 취득원가"
+                        // "현재 단가"는 시세 조회 버튼이 시장가로 덮어쓰므로 취득원가가 아니다.
+                        // 양도소득세는 (매도액 − 취득원가)에 붙으므로 별도 입력이 필요하다.
+                        // 비워 두면 지금까지의 평가차익을 과세하지 않는다 — 확정되지 않은
+                        // 숫자를 지어내는 대신 사용자가 알려주지 않은 부분에 세금을 물리지 않는다.
+                        labelSecondary="비우면 지금까지의 평가차익에 세금을 매기지 않습니다"
+                        type="text"
+                        inputMode="decimal"
+                        value={
+                          asset.acquisitionCostBasis === undefined
+                            ? ''
+                            : asset.acquisitionCostBasis.toLocaleString()
+                        }
+                        placeholder={(asset.quantity * asset.averagePrice).toLocaleString()}
+                        onChange={(e) => {
+                          const rawValue = e.target.value.replace(/,/g, '');
+                          if (rawValue === '') {
+                            handleUpdateAsset(asset.id, 'acquisitionCostBasis', undefined);
+                            return;
+                          }
+                          const numValue = Number(rawValue);
+                          if (!isNaN(numValue)) {
+                            handleUpdateAsset(asset.id, 'acquisitionCostBasis', numValue);
+                          }
+                        }}
+                        suffixText={asset.currency === 'KRW' ? '원' : asset.currency}
+                      />
+                      <div className={styles.returnFieldGroup}>
+                        <div className={styles.priceInputWrapper}>
+                          <div className={styles.priceInputGrow}>
+                            <NumberField
+                              label="연 총수익률"
+                              step="0.1"
+                              value={asset.totalReturn}
+                              readOnly={asset.type === 'etf'}
+                              onChangeValue={(rate) => handleUpdateAsset(asset.id, 'totalReturn', rate)}
+                              suffixText="%"
+                            />
+                          </div>
+                          {asset.type !== 'etf' && (
+                          <button
+                            type="button"
+                            className={`${compStyles.button} ${compStyles.buttonSecondary} ${styles.priceFetchButton}`}
+                            onClick={() => fetchAssetInfo(asset.id, asset.ticker)}
+                            disabled={fetchingInfoMap[asset.id] || asset.ticker === 'NEW'}
+                            title="실시간 성장률/배당률 조회"
+                          >
+                            <RefreshCw
+                              size={22}
+                              className={fetchingInfoMap[asset.id] ? styles.spinner : ''}
+                            />
+                          </button>
+                          )}
+                        </div>
+                        <div className={styles.priceInputWrapper}>
+                          <div className={styles.priceInputGrow}>
+                            <NumberField
+                              label="연 배당률"
+                              step="0.1"
+                              maximumFractionDigits={1}
+                              value={asset.dividendYield}
+                              readOnly={asset.type === 'etf'}
+                              onChangeValue={(rate) => handleUpdateAsset(asset.id, 'dividendYield', rate)}
+                              suffixText="%"
+                            />
+                          </div>
+                          {asset.type !== 'etf' && (
+                          <button
+                            type="button"
+                            className={`${compStyles.button} ${compStyles.buttonSecondary} ${styles.priceFetchButton}`}
+                            onClick={() => fetchAssetInfo(asset.id, asset.ticker)}
+                            disabled={fetchingInfoMap[asset.id] || asset.ticker === 'NEW'}
+                            title="실시간 성장률/배당률 조회"
+                          >
+                            <RefreshCw
+                              size={22}
+                              className={fetchingInfoMap[asset.id] ? styles.spinner : ''}
+                            />
+                          </button>
+                          )}
+                        </div>
+                        {assetInfoErrors[asset.id]?.ticker === asset.ticker && <p role="alert">{assetInfoErrors[asset.id]?.message}</p>}
+                        <ReturnBreakdownHint totalReturn={asset.totalReturn} dividendYield={asset.dividendYield} />
+                      </div>
                     </div>
                   )}
                 </div>
@@ -1171,6 +1226,7 @@ export const AssetFormSection: React.FC<AssetFormSectionProps> = ({ params: rawP
                                     handleUpdatePrivatePension(pension.id, {
                                       name: pa.name,
                                       ticker: pa.ticker,
+                                      category: 'category' in pa ? pa.category : 'other',
                                       currency: pa.currency,
                                       totalReturn: pa.totalReturn,
                                     });
@@ -1197,6 +1253,7 @@ export const AssetFormSection: React.FC<AssetFormSectionProps> = ({ params: rawP
                       )}
                     </div>
                   )}
+                  {pension.investmentType === 'etf' && <SelectField label="수익률 카테고리" value={pension.category ?? 'other'} onChange={(e) => handleUpdatePrivatePension(pension.id, 'category', e.target.value)} options={INVESTMENT_CATEGORIES} />}
                   <SelectField
                     label="통화(Currency)"
                     value={pension.currency}
@@ -1399,6 +1456,7 @@ export const AssetFormSection: React.FC<AssetFormSectionProps> = ({ params: rawP
                                         handleUpdateIsaAccount(isa.id, {
                                           name: pa.name,
                                           ticker: pa.ticker,
+                                          category: 'category' in pa ? pa.category : 'other',
                                           currency: pa.currency,
                                           totalReturn: pa.totalReturn,
                                         });
@@ -1425,6 +1483,7 @@ export const AssetFormSection: React.FC<AssetFormSectionProps> = ({ params: rawP
                           )}
                         </div>
                       )}
+                      {isa.investmentType === 'etf' && <SelectField label="수익률 카테고리" value={isa.category ?? 'other'} onChange={(e) => handleUpdateIsaAccount(isa.id, 'category', e.target.value)} options={INVESTMENT_CATEGORIES} />}
                       <NumberField
                         label="만기 기간 (년)"
                         value={isa.maturityYears}

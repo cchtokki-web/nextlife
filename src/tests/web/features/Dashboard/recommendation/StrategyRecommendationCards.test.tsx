@@ -6,7 +6,7 @@ import type { CandidateRecommendation, ValidatedStrategyCandidate } from '@/core
 import { DEFAULT_UTILITY_CONFIG } from '@/core/usecases/utility/utilityWeights';
 import { describeStrategyChanges } from '@/core/usecases/dashboard/describeStrategyChanges';
 import { previewStrategyApply } from '@/core/usecases/dashboard/applyStrategyToParams';
-import { StrategyRecommendationCards } from '@/web/features/Dashboard/recommendation/StrategyRecommendationCards';
+import { StrategyRecommendationCards, shouldHideRecommendationBody } from '@/web/features/Dashboard/recommendation/StrategyRecommendationCards';
 import { LEGACY_GOAL_CONDITIONS } from '@/tests/fixtures/goalFailure';
 
 const params: SimulationParams = {
@@ -263,7 +263,29 @@ describe('StrategyRecommendationCards', () => {
     expect(screen.getByText(/목표를 동시에 만족하는 전략을 찾지 못했습니다/))
       .toBeInTheDocument();
     expect(screen.getByText(/자산 고갈 방지/)).toBeInTheDocument();
+    expect(screen.getByText(/생활비와 은퇴 전 적립액을 점검/)).toBeInTheDocument();
+    expect(screen.getByText(/조정 후 다시 분석해야 결과를 알 수 있습니다/)).toBeInTheDocument();
     expect(screen.queryByText(/계산 중 오류/)).not.toBeInTheDocument();
+  });
+
+  test('탈락 조건별 조정 방향과 계산 오류를 함께 표시한다', () => {
+    render(<StrategyRecommendationCards status="done" params={params} formatValue={formatValue}
+      outcome={{ kind: 'no_candidate_survived', hardConstraintRejectedCount: 3, failedCount: 2,
+        blockedBy: ['HARD_RETIREMENT_AGE', 'HARD_SPENDING_SHORTFALL', 'HARD_MINIMUM_ENDING_ASSETS'],
+        firstFailureReason: '계산 실패' }} />);
+    expect(screen.getByText(/희망 은퇴 나이를 늦추는 방안/)).toBeInTheDocument();
+    expect(screen.getByText(/목표 생활비를 조정하거나/)).toBeInTheDocument();
+    expect(screen.getByText(/남기려는 자산 목표액/)).toBeInTheDocument();
+    expect(screen.getByText(/전략 2개는 계산 중 오류/)).toBeInTheDocument();
+    expect(screen.queryByText(/조정하면 후보를 찾을 수 있습니다/)).not.toBeInTheDocument();
+  });
+
+  test('탈락 사유가 불명확하면 특정 목표를 추측하지 않는다', () => {
+    render(<StrategyRecommendationCards status="done" params={params} formatValue={formatValue}
+      outcome={{ kind: 'no_candidate_survived', hardConstraintRejectedCount: 1, failedCount: 0,
+        blockedBy: ['HARD_UNSPECIFIED'] }} />);
+    expect(screen.getByText(/구체적인 조정 방향을 확인할 수 없습니다/)).toBeInTheDocument();
+    expect(screen.queryByText(/희망 은퇴 나이를 늦추는 방안/)).not.toBeInTheDocument();
   });
 
   test('검증된 후보가 있으나 페르소나가 없으면 목표 탓으로 돌리지 않는다', () => {
@@ -437,8 +459,8 @@ describe('StrategyRecommendationCards 목표 도달 불가', () => {
       />
     );
 
-    expect(screen.getByText('어떤 전략으로도 목표에 도달하지 못합니다')).toBeInTheDocument();
-    expect(screen.getByText(/전략 12개를 검증했지만 모두 목표 달성 확률이 0%/)).toBeInTheDocument();
+    expect(screen.getByText('추천된 전략의 목표 달성 확률이 0%입니다')).toBeInTheDocument();
+    expect(screen.getByText(/전략 12개를 검증했지만 추천된 전략의 목표 달성 확률은 모두 0%/)).toBeInTheDocument();
     expect(screen.queryByText('균형형')).toBeNull();
     expect(screen.queryByText('여유형')).toBeNull();
     expect(screen.queryByRole('button', { name: '적용' })).toBeNull();
@@ -465,6 +487,7 @@ describe('StrategyRecommendationCards 목표 도달 불가', () => {
     expect(within(gap).getByText('300만원')).toBeInTheDocument();
     expect(within(gap).getByText('200만원')).toBeInTheDocument();
     expect(within(gap).getByText('100만원')).toBeInTheDocument();
+    expect(screen.getByText(/목표 생활비와 은퇴 전 적립액을 검토/)).toBeInTheDocument();
   });
 
   // 조언은 고정 생활비 계획이 아니거나 지속가능액이 0으로 수렴하면 null이다. 그때 0원을 찍으면
@@ -481,8 +504,8 @@ describe('StrategyRecommendationCards 목표 도달 불가', () => {
       />
     );
 
-    expect(screen.getByText('어떤 전략으로도 목표에 도달하지 못합니다')).toBeInTheDocument();
-    expect(screen.getByText(/목표 생활비를 낮추거나/)).toBeInTheDocument();
+    expect(screen.getByText('추천된 전략의 목표 달성 확률이 0%입니다')).toBeInTheDocument();
+    expect(screen.getByText(/선택한 목표와 입력한 자산·적립액을 검토/)).toBeInTheDocument();
     expect(screen.queryByLabelText('목표와 지속 가능한 생활비의 격차')).toBeNull();
   });
 });
@@ -554,7 +577,7 @@ describe('StrategyRecommendationCards 적용 버튼', () => {
       onApplyStrategy: vi.fn(),
     });
 
-    expect(screen.getByText('어떤 전략으로도 목표에 도달하지 못합니다')).toBeInTheDocument();
+    expect(screen.getByText('추천된 전략의 목표 달성 확률이 0%입니다')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '적용 해제' }));
     expect(onUndoStrategy).toHaveBeenCalledTimes(1);
   });
@@ -786,7 +809,7 @@ describe('StrategyRecommendationCards 적용 버튼', () => {
     expect(screen.queryByText(/지금 값 그대로/)).toBeNull();
   });
 
-  test('달라지는 점이 없으면 적용할 것도 없다', () => {
+  test('달라지는 점이 없는 미적용 추천은 표시하지 않는다', () => {
     const sameAsCurrent = {
       ...balanced,
       candidate: {
@@ -810,9 +833,15 @@ describe('StrategyRecommendationCards 적용 버튼', () => {
         },
       },
     };
-    renderCards({ recommendations: [sameAsCurrent], onApplyStrategy: vi.fn() });
+    const { rerenderWith } = renderCards({ recommendations: [sameAsCurrent], onApplyStrategy: vi.fn() });
 
-    expect(screen.getByRole('button', { name: /달라지는 점이 없습니다/ })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: /달라지는 점이 없습니다/ })).toBeNull();
+    expect(screen.queryByText('현재 계획에서 달라지는 점')).toBeNull();
+    const onUndoStrategy = vi.fn();
+    rerenderWith({ recommendations: [sameAsCurrent], onApplyStrategy: vi.fn(),
+      appliedStrategy: snapshotOf(sameAsCurrent.candidate.candidate.id), onUndoStrategy });
+    fireEvent.click(screen.getByRole('button', { name: '적용 해제' }));
+    expect(onUndoStrategy).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -843,16 +872,21 @@ describe('StrategyRecommendationCards - 현재 계획과의 비교', () => {
     />
   );
 
-  test('현재 계획보다 낮은 카드는 얼마나 낮은지 밝힌다', () => {
+  test('현재 계획보다 낮은 카드만 있으면 표시하지 않는다', () => {
     renderWith([worse], 0.67);
 
-    expect(screen.getByText(/현재 계획 67%보다 20%p 낮음/)).toBeInTheDocument();
+    expect(screen.queryByText(worse.label)).not.toBeInTheDocument();
   });
 
   test('현재 계획보다 높은 카드는 얼마나 높은지 밝힌다', () => {
     renderWith([better], 0.67);
 
     expect(screen.getByText(/현재 계획 67%보다 15%p 높음/)).toBeInTheDocument();
+  });
+
+  test('반올림 결과가 같은 확률은 0%p 높음·낮음으로 표시하지 않는다', () => {
+    renderWith([worse], 0.4704);
+    expect(screen.queryByText(worse.label)).not.toBeInTheDocument();
   });
 
   // ☆는 「고를 만한 안」이라는 뜻이다. 지금보다 나쁜 안에 붙으면 그 뜻이 거짓이 된다.
@@ -874,22 +908,24 @@ describe('StrategyRecommendationCards - 현재 계획과의 비교', () => {
   // 여전히 「셋 중 하나를 고르라」는 뜻으로 읽히고 사용자는 「그럼 추천은 왜 보여주지?」에서
   // 멈춘다. 판정은 이미 core가 내리고 있었고(improvesOnCurrentPlan) 화면이 그 결론을
   // 카드로 세우지 않았을 뿐이다.
-  test('세 추천이 모두 지금보다 나쁘면 현재 계획 유지를 추천 카드로 세운다', () => {
+  test('추천이 모두 현재 계획보다 낫지 않으면 안내를 표시하지 않는다', () => {
     renderWith([worse], 0.67);
 
-    expect(screen.getByText('추천: 현재 계획 유지')).toBeInTheDocument();
-    // 진단 카드와 «같은» 확률을 그대로 인용한다 — 여기서 다시 계산하면 위아래가 갈린다.
-    expect(screen.getByText('67%')).toBeInTheDocument();
-    expect(screen.getByText(/아래 추천은 모두 지금보다 목표 달성 확률이 낮습니다/)).toBeInTheDocument();
+    expect(screen.queryByText('검증된 추천 후보 중 현재 계획보다 목표 달성 확률이 높은 전략을 찾지 못했습니다.')).not.toBeInTheDocument();
+    expect(screen.queryByText('목표 달성 가능성을 높이기 위해 검토할 사항')).not.toBeInTheDocument();
+    expect(screen.queryByText(worse.label)).not.toBeInTheDocument();
+    expect(screen.queryByText('다른 선택을 검토하고 싶다면')).not.toBeInTheDocument();
+    expect(shouldHideRecommendationBody({ status: 'done', recommendations: [worse], currentGoalProbability: 0.67 })).toBe(true);
+    expect(shouldHideRecommendationBody({ status: 'running', recommendations: [worse], currentGoalProbability: 0.67 })).toBe(false);
+    expect(shouldHideRecommendationBody({ status: 'done', recommendations: [better], currentGoalProbability: 0.67 })).toBe(false);
   });
 
   // 카드를 «지우지는» 않는다. 축을 바꿔 보고 싶은 사용자의 유일한 경로이고, 무엇을 검토했는지가
   // 곧 이 판정의 근거이기도 하다. 비중만 낮추고 「추천」이 아니라 「검토해 볼 것」이라고 부른다.
-  test('그때도 대안 카드는 남기되 추천이 아니라 검토 대상으로 부른다', () => {
+  test('현재 계획보다 나쁜 대안만 있으면 적용 버튼도 노출하지 않는다', () => {
     renderWith([worse], 0.67);
 
-    expect(screen.getByText('다른 선택을 검토하고 싶다면')).toBeInTheDocument();
-    expect(screen.getByText(worse.label)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '적용' })).not.toBeInTheDocument();
   });
 
   test('하나라도 나으면 유지를 권하지 않는다', () => {

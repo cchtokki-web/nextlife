@@ -1,12 +1,11 @@
 import { NextResponse } from 'next/server';
-import { getServerSession } from 'next-auth/next';
-import { authOptions } from '@/core/utils/authOptions';
+import { getAppSession } from '@/core/utils/getAppSession';
 import { prisma } from '@/infrastructure/db/prisma';
 import { isDevMode } from '@/core/utils/isDevMode';
 
 export async function GET(_req: Request) {
   try {
-    const session = await getServerSession(authOptions);
+    const session = await getAppSession();
 
     if (!session || !session.user || !session.user.email) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
@@ -33,16 +32,28 @@ export async function GET(_req: Request) {
 
 export async function PUT(req: Request) {
   try {
-    const session = await getServerSession(authOptions);
+    const session = await getAppSession();
 
     if (!session || !session.user || !session.user.email) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
+    const user = await prisma.user.findUnique({ where: { email: session.user.email } });
+    if (user?.securityKeyResetPending) {
+      return NextResponse.json({ error: '보안키 초기화가 보류되어 읽기 전용입니다.' }, { status: 409 });
+    }
+
     const body = await req.json();
-    
+
     // Store as JSON string in the database
     const simulationDataString = JSON.stringify(body);
+
+    return await prisma.$transaction(async tx => {
+    await tx.$executeRaw`UPDATE "User" SET "securityKeyResetPending" = "securityKeyResetPending" WHERE "email" = ${session.user.email} AND "securityKeyResetPending" = false`;
+    const currentUser = await tx.user.findUnique({ where: { email: session.user.email! } });
+    if (currentUser?.securityKeyResetPending) {
+      return NextResponse.json({ error: '보안키 초기화가 보류되어 읽기 전용입니다.' }, { status: 409 });
+    }
 
     // upsert는 개발 모드 전용이다. 원래 이걸 쓴 이유가 "개발 모드 세션은 DB에 행이 없는 채로
     // 발급되므로 update만으로는 저장이 항상 실패한다"였고, 그 이유는 운영에 해당하지 않는다.
@@ -53,8 +64,8 @@ export async function PUT(req: Request) {
       // create의 tier는 Prisma 스키마 기본값과 같은 'basic'이어야 한다. tier가 없던 시절의
       // 토큰을 가진 사용자가 저장을 한 번 호출하는 것만으로 상위 등급 계정이 생기면 안 된다.
       // id도 넣지 않는다 — 고정 리터럴을 쓰면 두 번째 생성에서 PK가 충돌한다.
-      await prisma.user.upsert({
-        where: { email: session.user.email },
+      await tx.user.upsert({
+        where: { email: session.user.email! },
         update: { simulationData: simulationDataString },
         create: {
           email: session.user.email,
@@ -66,7 +77,7 @@ export async function PUT(req: Request) {
     } else {
       // update가 아니라 updateMany인 이유: 행이 없으면 update는 P2025로 던진다.
       // count로 받아 401로 답한다.
-      const { count } = await prisma.user.updateMany({
+      const { count } = await tx.user.updateMany({
         where: { email: session.user.email },
         data: { simulationData: simulationDataString },
       });
@@ -76,6 +87,7 @@ export async function PUT(req: Request) {
     }
 
     return NextResponse.json({ success: true }, { status: 200 });
+    });
   } catch (error) {
     console.error('Error updating simulation data:', error);
     return NextResponse.json({ error: 'Failed to update data' }, { status: 500 });

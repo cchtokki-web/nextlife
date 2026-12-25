@@ -87,6 +87,73 @@ describe('AssetFormSection - 수익률 입력은 전략에 잠기지 않는다',
     fireEvent.click(screen.getByText('자산1'));
   };
 
+  test('ETF 총수익률과 배당률은 읽기 전용이지만 프리셋으로 변경할 수 있다', () => {
+    renderExpanded(withAsset);
+    expect(screen.getByLabelText('현재 단가')).toHaveAttribute('readonly');
+    expect(screen.getByLabelText('연 총수익률')).toHaveAttribute('readonly');
+    expect(screen.getByLabelText('연 배당률')).toHaveAttribute('readonly');
+    expect(screen.queryByRole('group', { name: '자산1 수익률 입력 도우미' })).toBeNull();
+  });
+
+  test('자산 카테고리를 선택하면 활성 프리셋의 카테고리 수익률을 적용한다', () => {
+    const initial = { ...withAsset, assets: [{ ...withAsset.assets[0], totalReturn: 7 }],
+      categoryYieldRates: { bond: { base: 4 } } };
+    const changed = vi.fn();
+    render(<AssetFormSection params={initial} onChangeParams={changed} />);
+    fireEvent.click(screen.getByText('자산1'));
+    fireEvent.change(screen.getByDisplayValue('미분류 (기존 설정)'), { target: { value: 'bond' } });
+    const update = changed.mock.lastCall?.[0] as (params: SimulationParams) => SimulationParams;
+    const result = update(initial);
+    expect(result.assets[0].category).toBe('bond');
+    expect(result.assets[0].totalReturn).toBe(4);
+  });
+
+  test('새 자산은 개별 주식·기타 카테고리를 기본값으로 가진다', () => {
+    const changed = vi.fn();
+    render(<AssetFormSection params={baseParams} onChangeParams={changed} />);
+    fireEvent.click(screen.getByRole('button', { name: /투자자산 추가/ }));
+    const next = changed.mock.calls[0][0] as SimulationParams;
+    expect(next.assets.at(-1)?.category).toBe('other');
+  });
+
+  test('공통 자동 모드에서 새로 추가한 ETF도 자동 수익률 대상이다', () => {
+    const changed = vi.fn();
+    render(<AssetFormSection params={{ ...withAsset, autoUpdateEtfReturns: true }} onChangeParams={changed} />);
+    fireEvent.click(screen.getByRole('button', { name: /투자자산 추가/ }));
+    const next = changed.mock.calls[0][0] as SimulationParams;
+    expect(next.assets.at(-1)?.autoHistoricalReturn).toBe(true);
+  });
+
+  test('공통 프리셋이 적용된 상태에서 추가한 ETF도 같은 총수익률을 사용한다', () => {
+    const changed = vi.fn();
+    const params = { ...withAsset, assets: [{ ...withAsset.assets[0], totalReturn: 7 }] };
+    render(<AssetFormSection params={params} onChangeParams={changed} />);
+    fireEvent.click(screen.getByRole('button', { name: /투자자산 추가/ }));
+    expect((changed.mock.calls[0][0] as SimulationParams).assets.at(-1)?.totalReturn).toBe(7);
+  });
+
+  test('공통 프리셋을 적용한 ETF의 종목을 바꿔도 총수익률을 유지한다', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/stock-info')) return Response.json({ totalReturn: 8.2, dividendYield: 1.3 });
+      if (url.startsWith('/api/stock-price')) return Response.json({ price: 100, currency: 'USD' });
+      return Response.json({ results: [] });
+    }));
+    function Harness() {
+      const [params, setParams] = useState({ ...withAsset, assets: [{ ...withAsset.assets[0], totalReturn: 7 }] });
+      return <AssetFormSection params={params} onChangeParams={setParams} />;
+    }
+    try {
+      render(<Harness />);
+      fireEvent.click(screen.getByText('자산1'));
+      fireEvent.change(screen.getByLabelText('종목명'), { target: { value: 'VOO' } });
+      fireEvent.click(screen.getByText('Vanguard S&P 500 ETF'));
+      expect(screen.getByLabelText('연 총수익률')).toHaveValue(7);
+      expect(screen.getByLabelText('현재 단가')).toHaveAttribute('readonly');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   test('리스크 성향이 custom이어도 연 총수익률 입력은 열려 있고 안내 문구가 없다', () => {
     renderExpanded({
       ...withAsset,
@@ -142,9 +209,10 @@ describe('AssetFormSection - 수익률 입력은 전략에 잠기지 않는다',
     expect(screen.getByLabelText('연 총수익률')).toBeEnabled();
   });
 
-  test('실시간 성장률/배당률 조회 버튼은 언제나 쓸 수 있다', () => {
+  test('주식의 성장률/배당률 조회 버튼은 쓸 수 있다', () => {
     renderExpanded({
       ...withAsset,
+      assets: [{ ...withAsset.assets[0], type: 'stock' }],
       strategy: { ...DEFAULT_RETIREMENT_STRATEGY, riskProfile: 'custom' },
     });
 
@@ -295,7 +363,7 @@ describe('AssetFormSection - 숫자 입력 중간 상태', () => {
   const asset: SimulationParams = {
     ...baseParams,
     assets: [{
-      id: 'a1', type: 'etf', ticker: 'AAA', name: '자산1', quantity: 10, averagePrice: 1000,
+      id: 'a1', type: 'stock', ticker: 'AAA', name: '자산1', quantity: 10, averagePrice: 1000,
       totalReturn: 12, dividendYield: 2, monthlyContribution: 500000,
       reinvestDividend: false, currency: 'KRW',
     }],
@@ -386,6 +454,15 @@ describe('AssetFormSection - 자산별 배당 재투자', () => {
 
     expect(screen.getByText('배당 재투자 여부')).toBeInTheDocument();
     expect(screen.getByDisplayValue('세후 재투자 활성화')).toBeEnabled();
+  });
+
+  test('수량 다음에 적립 주기·투자금·배당 재투자 설정이 차례로 표시된다', () => {
+    renderExpandedAsset(withAsset({ ...DEFAULT_RETIREMENT_STRATEGY, mode: 'expert' }));
+    const labels = ['수량', '적립 주기', '월 적립 투자금', '배당 재투자 여부', '현재 단가'];
+    const elements = labels.map((label) => screen.getByText(label, { exact: true }));
+    for (let index = 0; index < elements.length - 1; index++) {
+      expect(elements[index].compareDocumentPosition(elements[index + 1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
   });
 
   // 「전부 재투자」·「전부 현금 수령」은 compileStrategy가 전 자산을 덮어쓴다. 잠그지 않으면

@@ -34,6 +34,8 @@ import type {
   UserProfile,
   WithdrawalPlan,
 } from '../../core/entities/types';
+import { INVESTMENT_CATEGORIES } from '../../core/usecases/scenario/applyYieldPreset';
+import { defaultInvestmentCategory } from '../../core/data/predefinedAssets';
 import type { RetirementGoal, RetirementGoalType } from '../../core/entities/retirementGoal';
 import { RETIREMENT_GOAL_TYPES } from '../../core/entities/retirementGoal';
 import { DEFAULT_HEALTHCARE } from '../../core/usecases/healthcare/defaultHealthcare';
@@ -131,6 +133,14 @@ export function normalizeSimulationParams(rawInput: unknown): SimulationParams {
   return {
     // 원칙 3. 검증한 필드는 아래에서 전부 덮어쓴다.
     ...(raw as unknown as SimulationParams),
+    ...onlyIfPresent(raw, 'autoUpdateEtfPrices', (v) => typeof v === 'boolean' ? v : undefined),
+    ...onlyIfPresent(raw, 'categoryYieldRates', normalizeCategoryYieldRates),
+    ...onlyIfPresent(raw, 'categoryCustomYieldRates', normalizeCategoryCustomYieldRates),
+    ...onlyIfPresent(raw, 'categoryYieldMode', (v) => optionalOneOf(v, ['conservative', 'base', 'aggressive', 'custom', 'auto'] as const, undefined)),
+    ...onlyIfPresent(raw, 'autoUpdateEtfReturns', (v) => typeof v === 'boolean' ? v : undefined),
+    ...onlyIfPresent(raw, 'birthYear', (v) =>
+      typeof v === 'number' && Number.isInteger(v) && v >= 1800 && v <= 9999 ? v : undefined),
+    ...onlyIfPresent(raw, 'investmentBaseline', normalizeInvestmentBaseline),
     userProfile: normalizeUserProfile(raw.userProfile),
     retirementGoals: normalizeGoals(raw.retirementGoals),
     assets: normalizeList(raw.assets, normalizeAsset),
@@ -175,6 +185,16 @@ export function normalizeSimulationParams(rawInput: unknown): SimulationParams {
     // 만들지 않고, 있으면 내용이 전부 깨져도 빈 객체로 남긴다.
     ...('strategy' in raw ? { strategy: normalizeStrategy(raw.strategy) } : {}),
   };
+}
+
+function normalizeInvestmentBaseline(value: unknown): SimulationParams['investmentBaseline'] {
+  if (!isRecord(value) || typeof value.capturedAt !== 'string'
+    || !Number.isFinite(Date.parse(value.capturedAt)) || !isRecord(value.params)
+    || !isRecord(value.params.userProfile) || !Array.isArray(value.params.assets)) return undefined;
+  // 중첩 기준점은 허용하지 않는다. 악의적이거나 손상된 입력의 재귀도 차단한다.
+  const { investmentBaseline: _nested, ...snapshot } = value.params;
+  void _nested;
+  return { capturedAt: value.capturedAt, params: normalizeSimulationParams(snapshot) };
 }
 
 /**
@@ -361,6 +381,32 @@ function normalizeUserProfile(value: unknown): UserProfile {
   };
 }
 
+function normalizeCategoryCustomYieldRates(value: unknown): SimulationParams['categoryCustomYieldRates'] {
+  if (!isRecord(value)) return undefined;
+  const result: NonNullable<SimulationParams['categoryCustomYieldRates']> = {};
+  for (const { value: category } of INVESTMENT_CATEGORIES) {
+    const rate = optionalFinite(value[category]);
+    if (rate !== undefined) result[category] = rate;
+  }
+  return Object.keys(result).length === INVESTMENT_CATEGORIES.length ? result : undefined;
+}
+
+function normalizeCategoryYieldRates(value: unknown): SimulationParams['categoryYieldRates'] {
+  if (!isRecord(value)) return undefined;
+  const result: NonNullable<SimulationParams['categoryYieldRates']> = {};
+  for (const { value: category } of INVESTMENT_CATEGORIES) {
+    const rates = value[category];
+    if (!isRecord(rates)) continue;
+    const valid: NonNullable<NonNullable<SimulationParams['categoryYieldRates']>[typeof category]> = {};
+    for (const preset of ['conservative', 'base', 'aggressive'] as const) {
+      const rate = optionalFinite(rates[preset]);
+      if (rate !== undefined) valid[preset] = rate;
+    }
+    if (Object.keys(valid).length) result[category] = valid;
+  }
+  return result;
+}
+
 function normalizeAsset(raw: Record<string, unknown>, index: number): InvestmentAsset {
   return {
     id: text(raw.id, `asset-${index}`),
@@ -368,9 +414,11 @@ function normalizeAsset(raw: Record<string, unknown>, index: number): Investment
     type: oneOf(raw.type, ['stock', 'etf'], 'etf'),
     ticker: text(raw.ticker, ''),
     name: text(raw.name, ''),
+    category: optionalOneOf(raw.category, INVESTMENT_CATEGORIES.map((item) => item.value), undefined) ?? defaultInvestmentCategory(text(raw.ticker, ''), text(raw.name, '')),
     quantity: finite(raw.quantity, 0),
     averagePrice: finite(raw.averagePrice, 0),
     totalReturn: finite(raw.totalReturn, 0),
+    ...onlyIfPresent(raw, 'autoHistoricalReturn', (v) => typeof v === 'boolean' ? v : undefined),
     dividendYield: finite(raw.dividendYield, 0),
     monthlyContribution: finite(raw.monthlyContribution, 0),
     reinvestDividend: bool(raw.reinvestDividend, false),
@@ -388,6 +436,7 @@ function normalizeAsset(raw: Record<string, unknown>, index: number): Investment
 function normalizePrivatePension(raw: Record<string, unknown>, index: number): PrivatePension {
   return {
     id: text(raw.id, `pension-${index}`),
+    ...(raw.investmentType === 'etf' ? { category: optionalOneOf(raw.category, INVESTMENT_CATEGORIES.map((item) => item.value), undefined) ?? defaultInvestmentCategory(text(raw.ticker, ''), text(raw.name, '')) } : {}),
     // 세 종류 중 'savings'(연금저축)를 기본으로 둔다. IRP·퇴직연금은 인출 제약이 더 강해,
     // 알 수 없는 값을 그쪽으로 읽으면 있지도 않은 제약을 사용자에게 씌우게 된다.
     type: oneOf(raw.type, PRIVATE_PENSION_TYPES, 'savings'),
@@ -408,6 +457,7 @@ function normalizeIsaAccount(raw: Record<string, unknown>, index: number): IsaAc
   const investmentType = optionalOneOf(raw.investmentType, INVESTMENT_TYPES, undefined);
   return {
     id: text(raw.id, `isa-${index}`),
+    ...(investmentType === 'etf' ? { category: optionalOneOf(raw.category, INVESTMENT_CATEGORIES.map((item) => item.value), undefined) ?? defaultInvestmentCategory(text(raw.ticker, ''), text(raw.name, '')) } : {}),
     type: oneOf(raw.type, ISA_TYPES, 'general'),
     balance: finite(raw.balance, 0),
     monthlyContribution: finite(raw.monthlyContribution, 0),

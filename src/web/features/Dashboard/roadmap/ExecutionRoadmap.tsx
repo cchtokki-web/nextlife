@@ -1,5 +1,7 @@
-import { ExecutionRoadmap as ExecutionRoadmapData } from '../../../../core/usecases/dashboard/computeExecutionRoadmap';
+import { ExecutionRoadmap as ExecutionRoadmapData, selectRoadmapAdjustments } from '../../../../core/usecases/dashboard/computeExecutionRoadmap';
 import GlassCard from '../../../components/GlassCard';
+import type { SimulationYearlyResult } from '../../../../core/entities/types';
+import { formatValue } from '../charts/chartFormatters';
 
 interface ExecutionRoadmapProps {
   roadmap: ExecutionRoadmapData;
@@ -7,11 +9,13 @@ interface ExecutionRoadmapProps {
   // 무관하게 항상 추천안을 그려서, 추천을 적용하지 않은 화면에서 KPI·차트는 현재 설정을
   // 보여주는데 로드맵만 다른 기준을 말했다.
   isRecommendedPlan?: boolean;
+  yearlyResults?: SimulationYearlyResult[];
+  currency?: 'KRW' | 'USD';
 }
 
 // "언제 무슨 일이 일어나는지"를 수직 타임라인으로 보여준다. 핵심 레버 카드("무엇을")와
 // 짝을 이루며, 계산은 컴포넌트 밖(computeExecutionRoadmap)에서 하고 여기서는 렌더링만 담당한다.
-export function ExecutionRoadmap({ roadmap, isRecommendedPlan = false }: ExecutionRoadmapProps) {
+export function ExecutionRoadmap({ roadmap, isRecommendedPlan = false, yearlyResults, currency = 'KRW' }: ExecutionRoadmapProps) {
   return (
     <GlassCard>
       <h3 className="mb-1 text-base font-semibold">실행 로드맵</h3>
@@ -23,6 +27,9 @@ export function ExecutionRoadmap({ roadmap, isRecommendedPlan = false }: Executi
       <div className="flex flex-col">
         {roadmap.events.map((event) => {
           const hasWarning = event.items.some((item) => item.severity === 'warning');
+          const year = yearlyResults?.find((row) => row.age === event.age);
+          const adjustments = selectRoadmapAdjustments(roadmap, event.age, yearlyResults ?? [])
+            .filter(({ current, previous }) => formatValue(current, currency) !== formatValue(previous, currency));
           return (
             <div key={event.age} className="flex gap-3">
               <div className="flex flex-col items-center">
@@ -51,7 +58,26 @@ export function ExecutionRoadmap({ roadmap, isRecommendedPlan = false }: Executi
                         </span>
                       )}
                     </p>
-                    <p className="text-xs text-foreground-muted">{item.description}</p>
+                    <p className="text-xs text-foreground-muted">
+                      {item.description}
+                      {year && item.amountType && (() => {
+                        const amounts = {
+                          generalAsset: year.generalAssetWithdrawal,
+                          privatePension: year.privatePensionIncome,
+                          nationalPension: year.nationalPensionIncome,
+                        };
+                        const taxLabel = item.amountType === 'generalAsset' ? '세전' : '세후';
+                        return ` · 월평균 ${formatValue(amounts[item.amountType] / 12, currency)} (${taxLabel})`;
+                      })()}
+                    </p>
+                  </div>
+                ))}
+                {adjustments.map(({ type, title, current, tax }) => (
+                  <div key={type} className="mt-1">
+                    <p className="text-sm font-medium">{title}</p>
+                    <p className="text-xs text-foreground-muted">
+                      월평균 {formatValue(current, currency)} ({tax})
+                    </p>
                   </div>
                 ))}
               </div>

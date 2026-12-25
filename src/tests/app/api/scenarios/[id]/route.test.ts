@@ -13,14 +13,19 @@ vi.mock('@/infrastructure/db/prisma', () => ({
   prisma: {
     user: {
       findUnique: vi.fn(),
+      findUniqueOrThrow: vi.fn(),
       update: vi.fn(),
       updateMany: vi.fn(),
     },
     scenario: {
       findUnique: vi.fn(),
-      update: vi.fn(),
+      findFirst: vi.fn(),
+      findUniqueOrThrow: vi.fn(),
+      updateMany: vi.fn(),
       delete: vi.fn(),
+      deleteMany: vi.fn(),
     },
+    $transaction: vi.fn(),
   },
 }));
 
@@ -36,12 +41,13 @@ const plain = { userProfile: { currentAge: 40 } };
 const mockedGetServerSession = vi.mocked(getServerSession);
 const mockedUserFindUnique = vi.mocked(prisma.user.findUnique);
 const mockedUpdateMany = vi.mocked(prisma.user.updateMany);
-const mockedScenarioUpdate = vi.mocked(prisma.scenario.update);
+const mockedScenarioUpdate = vi.mocked(prisma.scenario.updateMany);
 
 function put(data: unknown) {
   return PUT(
     new Request(`http://localhost/api/scenarios/${SCENARIO_ID}`, {
       method: 'PUT',
+      headers: { 'X-Expected-User-Id': USER_ID },
       body: JSON.stringify({ data }),
     }),
     { params: Promise.resolve({ id: SCENARIO_ID }) }
@@ -53,15 +59,16 @@ function stubUser(
   lastActiveScenarioId: string | null = null,
   compareScenarioIds: string | null = null,
 ) {
-  mockedUserFindUnique.mockResolvedValue(
-    { id: USER_ID, e2eeEnabledAt, lastActiveScenarioId, compareScenarioIds } as never
-  );
+  const user = { id: USER_ID, e2eeEnabledAt, lastActiveScenarioId, compareScenarioIds } as never;
+  mockedUserFindUnique.mockResolvedValue(user);
+  vi.mocked(prisma.user.findUniqueOrThrow).mockResolvedValue(user);
 }
 
 function putBody(body: unknown) {
   return PUT(
     new Request(`http://localhost/api/scenarios/${SCENARIO_ID}`, {
       method: 'PUT',
+      headers: { 'X-Expected-User-Id': USER_ID },
       body: JSON.stringify(body),
     }),
     { params: Promise.resolve({ id: SCENARIO_ID }) }
@@ -70,23 +77,52 @@ function putBody(body: unknown) {
 
 function del(id: string) {
   return DELETE(
-    new Request(`http://localhost/api/scenarios/${id}`, { method: 'DELETE' }),
+    new Request(`http://localhost/api/scenarios/${id}`, { method: 'DELETE', headers: { 'X-Expected-User-Id': USER_ID } }),
     { params: Promise.resolve({ id }) }
   );
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(prisma.$transaction).mockImplementation((async (callback: (tx: typeof prisma) => unknown) => callback(prisma)) as never);
   mockedGetServerSession.mockResolvedValue({ user: { id: USER_ID } } as never);
   mockedUpdateMany.mockResolvedValue({ count: 1 });
   vi.mocked(prisma.scenario.findUnique).mockResolvedValue({
     id: SCENARIO_ID, userId: USER_ID, name: 'x', isDefault: false,
     data: '{}', createdAt: new Date(0), updatedAt: new Date(0),
   } as never);
-  mockedScenarioUpdate.mockResolvedValue({
+  mockedScenarioUpdate.mockResolvedValue({ count: 1 });
+  vi.mocked(prisma.scenario.deleteMany).mockResolvedValue({ count: 1 });
+  vi.mocked(prisma.scenario.findUniqueOrThrow).mockResolvedValue({
     id: SCENARIO_ID, userId: USER_ID, name: 'x', isDefault: false,
     data: JSON.stringify(encrypted), createdAt: new Date(0), updatedAt: new Date(0),
   } as never);
+});
+
+describe('pending reset protects existing scenario and legacy mirror', () => {
+  test('empty update returns the current scenario without writes', async () => {
+    stubUser(null);
+    vi.mocked(prisma.scenario.findFirst).mockResolvedValue({ id: SCENARIO_ID, userId: USER_ID, data: '{}' } as never);
+    const response = await putBody({});
+    expect(response.status).toBe(200);
+    expect((await response.json()).data).toMatchObject({ id: SCENARIO_ID, data: {} });
+    expect(mockedScenarioUpdate).not.toHaveBeenCalled();
+    expect(prisma.user.update).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+  test('rejects deletion during pending reset', async () => {
+    mockedUserFindUnique.mockResolvedValue({ id: USER_ID, securityKeyResetPending: true } as never);
+    expect((await del(SCENARIO_ID)).status).toBe(409);
+    expect(prisma.scenario.delete).not.toHaveBeenCalled();
+  });
+  test('rejects an encrypted autosave made with an unverified stale key', async () => {
+    mockedUserFindUnique.mockResolvedValue({ id: USER_ID, e2eeEnabledAt: null, securityKeyResetPending: true } as never);
+    vi.mocked(prisma.scenario.findUnique).mockResolvedValue({ id: SCENARIO_ID, userId: USER_ID, isDefault: true, data: JSON.stringify(plain) } as never);
+    const response = await put(encrypted);
+    expect(response.status).toBe(409);
+    expect(mockedScenarioUpdate).not.toHaveBeenCalled();
+    expect(prisma.user.update).not.toHaveBeenCalled();
+  });
 });
 
 describe('PUT /api/scenarios/[id] — E2EE 잠금 플래그', () => {
@@ -154,6 +190,7 @@ describe('PUT /api/scenarios/[id] — E2EE 잠금 플래그', () => {
     const res = await PUT(
       new Request(`http://localhost/api/scenarios/${SCENARIO_ID}`, {
         method: 'PUT',
+        headers: { 'X-Expected-User-Id': USER_ID },
         body: JSON.stringify({ name: '새 이름' }),
       }),
       { params: Promise.resolve({ id: SCENARIO_ID }) }
@@ -174,7 +211,7 @@ describe('PUT /api/scenarios/[id] — 분석 표시', () => {
 
     expect(res.status).toBe(200);
     expect(mockedScenarioUpdate).toHaveBeenCalledWith({
-      where: { id: SCENARIO_ID },
+      where: { id: SCENARIO_ID, userId: USER_ID, user: { securityKeyResetPending: false } },
       data: { analyzedAt: expect.any(Date) },
     });
   });
@@ -186,7 +223,7 @@ describe('PUT /api/scenarios/[id] — 분석 표시', () => {
 
     expect(res.status).toBe(200);
     expect(mockedScenarioUpdate).toHaveBeenCalledWith({
-      where: { id: SCENARIO_ID },
+      where: { id: SCENARIO_ID, userId: USER_ID, user: { securityKeyResetPending: false } },
       data: { analyzedAt: null, analyzedParamsHash: null },
     });
   });
@@ -200,7 +237,7 @@ describe('PUT /api/scenarios/[id] — 분석 표시', () => {
 
     expect(res.status).toBe(200);
     expect(mockedScenarioUpdate).toHaveBeenCalledWith({
-      where: { id: SCENARIO_ID },
+      where: { id: SCENARIO_ID, userId: USER_ID, user: { securityKeyResetPending: false } },
       data: { analyzedAt: expect.any(Date), analyzedParamsHash: 'v1:0123456789abcdef' },
     });
   });
@@ -214,7 +251,7 @@ describe('PUT /api/scenarios/[id] — 분석 표시', () => {
 
     expect(res.status).toBe(200);
     expect(mockedScenarioUpdate).toHaveBeenCalledWith({
-      where: { id: SCENARIO_ID },
+      where: { id: SCENARIO_ID, userId: USER_ID, user: { securityKeyResetPending: false } },
       data: { analyzedAt: expect.any(Date), analyzedParamsHash: null },
     });
   });
@@ -227,7 +264,7 @@ describe('PUT /api/scenarios/[id] — 분석 표시', () => {
 
     expect(res.status).toBe(200);
     expect(mockedScenarioUpdate).toHaveBeenCalledWith({
-      where: { id: SCENARIO_ID },
+      where: { id: SCENARIO_ID, userId: USER_ID, user: { securityKeyResetPending: false } },
       data: { analyzedAt: null, analyzedParamsHash: null },
     });
   });
@@ -241,7 +278,7 @@ describe('PUT /api/scenarios/[id] — 분석 표시', () => {
 
     expect(res.status).toBe(200);
     expect(mockedScenarioUpdate).toHaveBeenCalledWith({
-      where: { id: SCENARIO_ID },
+      where: { id: SCENARIO_ID, userId: USER_ID, user: { securityKeyResetPending: false } },
       data: { analyzedAt: expect.any(Date) },
     });
   });
@@ -290,7 +327,7 @@ describe('PUT /api/scenarios/[id] — 분석 표시', () => {
 
     expect(res.status).toBe(200);
     expect(mockedScenarioUpdate).toHaveBeenCalledWith({
-      where: { id: SCENARIO_ID },
+      where: { id: SCENARIO_ID, userId: USER_ID, user: { securityKeyResetPending: false } },
       data: { data: JSON.stringify(encrypted), analyzedAt: expect.any(Date) },
     });
   });
@@ -369,6 +406,78 @@ describe('DELETE /api/scenarios/[id] — 마지막 선택 정리', () => {
       data: { lastActiveScenarioId: null, compareScenarioIds: null },
     });
   });
+
+// X-Expected-User-Id는 인증 수단이 아니다. 쿠키 세션 인증 직후, prisma.user.findUnique
+// 이전에 시작 계정과 인증 계정의 일치만 확인한다.
+describe('/api/scenarios/[id] — X-Expected-User-Id 계정 바인딩', () => {
+  const headerFor = (...rest: [expected?: string]): Record<string, string> =>
+    rest.length === 0 ? { 'X-Expected-User-Id': USER_ID } : rest[0] === undefined ? {} : { 'X-Expected-User-Id': rest[0] };
+  const putReq = (...rest: [expected?: string]) => new Request(`http://localhost/api/scenarios/${SCENARIO_ID}`, {
+    method: 'PUT', headers: headerFor(...rest), body: JSON.stringify({ analyzed: true }),
+  });
+  const delReq = (...rest: [expected?: string]) => new Request(`http://localhost/api/scenarios/${SCENARIO_ID}`, {
+    method: 'DELETE', headers: headerFor(...rest),
+  });
+  const expectNoDbLookup = () => {
+    expect(mockedUserFindUnique).not.toHaveBeenCalled();
+    expect(vi.mocked(prisma.scenario.findUnique)).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  };
+
+  test('PUT: 세션이 없으면 헤더가 없어도 401이고 DB 조회가 없다', async () => {
+    mockedGetServerSession.mockResolvedValue(null as never);
+    const res = await PUT(putReq(undefined), { params: Promise.resolve({ id: SCENARIO_ID }) });
+    expect(res.status).toBe(401);
+    expectNoDbLookup();
+  });
+
+  test('DELETE: 세션이 없으면 헤더가 없어도 401이고 DB 조회가 없다', async () => {
+    mockedGetServerSession.mockResolvedValue(null as never);
+    const res = await DELETE(delReq(undefined), { params: Promise.resolve({ id: SCENARIO_ID }) });
+    expect(res.status).toBe(401);
+    expectNoDbLookup();
+  });
+
+  test('PUT: 헤더가 없으면 428이고 DB 조회가 없다', async () => {
+    const res = await PUT(putReq(undefined), { params: Promise.resolve({ id: SCENARIO_ID }) });
+    expect(res.status).toBe(428);
+    expectNoDbLookup();
+  });
+
+  test('DELETE: 헤더가 없으면 428이고 DB 조회가 없다', async () => {
+    const res = await DELETE(delReq(undefined), { params: Promise.resolve({ id: SCENARIO_ID }) });
+    expect(res.status).toBe(428);
+    expectNoDbLookup();
+  });
+
+  test('PUT: A 헤더와 B 세션이 다르면 409이고 DB 조회가 없다', async () => {
+    mockedGetServerSession.mockResolvedValue({ user: { id: 'user-b' } } as never);
+    const res = await PUT(putReq('user-a'), { params: Promise.resolve({ id: SCENARIO_ID }) });
+    expect(res.status).toBe(409);
+    expectNoDbLookup();
+  });
+
+  test('DELETE: A 헤더와 B 세션이 다르면 409이고 DB 조회가 없다', async () => {
+    mockedGetServerSession.mockResolvedValue({ user: { id: 'user-b' } } as never);
+    const res = await DELETE(delReq('user-a'), { params: Promise.resolve({ id: SCENARIO_ID }) });
+    expect(res.status).toBe(409);
+    expectNoDbLookup();
+  });
+
+  test('PUT: 헤더가 세션과 일치하면 기존 성공 경로를 따른다', async () => {
+    stubUser(null);
+    const res = await PUT(putReq(), { params: Promise.resolve({ id: SCENARIO_ID }) });
+    expect(res.status).toBe(200);
+    expect(mockedScenarioUpdate).toHaveBeenCalled();
+  });
+
+  test('DELETE: 헤더가 세션과 일치하면 기존 성공 경로를 따른다', async () => {
+    stubUser(null, SCENARIO_ID);
+    const res = await DELETE(delReq(), { params: Promise.resolve({ id: SCENARIO_ID }) });
+    expect(res.status).toBe(200);
+    expect(vi.mocked(prisma.scenario.deleteMany)).toHaveBeenCalled();
+  });
+});
 
   test('기본 시나리오는 지울 수 없고 마지막 선택도 그대로다', async () => {
     stubUser(null, SCENARIO_ID);

@@ -1,4 +1,4 @@
-import { CustomYieldSnapshot, SimulationParams } from '../../entities/types';
+import { CustomYieldSnapshot, InvestmentCategory, SimulationParams, YieldPreset } from '../../entities/types';
 
 // 리스크 성향별 연 기대수익률. **단위는 %** (0.05가 아니라 5), 자산의 totalReturn와
 // 사적연금 expectedReturn에 그대로 대입된다.
@@ -41,6 +41,54 @@ export const YIELD_PRESET_RATES = {
   aggressive: { stockGrowth: 9, pensionReturn: 6 },
 } as const;
 
+export const INVESTMENT_CATEGORIES: { value: InvestmentCategory; label: string }[] = [
+  { value: 'index', label: '대표지수' },
+  { value: 'growth', label: '성장·테마' },
+  { value: 'dividend', label: '배당주' },
+  { value: 'income', label: '인컴' },
+  { value: 'bond', label: '채권' },
+  { value: 'other', label: '개별 주식·기타' },
+];
+
+// 2026-11-01 사용자에게 제안한 중립 가정(명목·배당 포함)에 기존 프리셋의 ±2%p를
+// 적용한 비교용 값이다. 특정 기관의 전망이나 상품별 수익률 예측이 아니다.
+export const CATEGORY_YIELD_PRESET_RATES: Record<InvestmentCategory, Record<YieldPreset, number>> = {
+  index: { conservative: 4, base: 6, aggressive: 8 },
+  growth: { conservative: 4, base: 6, aggressive: 8 },
+  dividend: { conservative: 4, base: 6, aggressive: 8 },
+  income: { conservative: 3, base: 5, aggressive: 7 },
+  bond: { conservative: 1, base: 3, aggressive: 5 },
+  other: { conservative: 4, base: 6, aggressive: 8 },
+};
+
+export function categoryYieldRate(params: SimulationParams, category: InvestmentCategory | undefined, preset: YieldPreset): number {
+  const rate = category && params.categoryYieldRates?.[category]?.[preset];
+  return typeof rate === 'number' && Number.isFinite(rate) ? rate
+    : category ? CATEGORY_YIELD_PRESET_RATES[category][preset] : YIELD_PRESET_RATES[preset].stockGrowth;
+}
+
+/** 사용자 카테고리 가정만 적용하며 미분류 자산과 다른 계좌는 유지한다. */
+export function applyCustomCategoryYields(params: SimulationParams): SimulationParams {
+  const rates = params.categoryCustomYieldRates;
+  if (!rates || !Object.keys(rates).length) return params;
+  return {
+    ...params, categoryYieldMode: 'custom', autoUpdateEtfReturns: false, yieldPreset: 'custom',
+    assets: params.assets.map((asset) => {
+      const rate = asset.category ? rates[asset.category] : undefined;
+      const updated = typeof rate === 'number' && Number.isFinite(rate) ? applyToMarketAccount(asset, rate) : asset;
+      return updated.autoHistoricalReturn ? { ...updated, autoHistoricalReturn: false } : updated;
+    }),
+    privatePensions: params.privatePensions.map((p) => {
+      const rate = p.investmentType === 'etf' && p.category ? rates[p.category] : undefined;
+      return typeof rate === 'number' && Number.isFinite(rate) ? { ...p, totalReturn: rate } : p;
+    }),
+    ...(params.isaAccounts ? { isaAccounts: params.isaAccounts.map((i) => {
+      const rate = i.investmentType === 'etf' && i.category ? rates[i.category] : undefined;
+      return typeof rate === 'number' && Number.isFinite(rate) ? applyToMarketAccount(i, rate) : i;
+    }) } : {}),
+  };
+}
+
 // 구 설정 UI(시뮬레이션 설정/핵심 설정 카드)에 있던 "시장 수익률 프리셋 적용" 로직을 순수
 // 함수로 추출한 것. 그 UI들은 제거되었다. compileStrategy가 계산 시점에 이 함수를 부르던
 // 경로도 이후 제거되었다 — 프리셋이 계산을 지배하지 않도록 하기 위해서다. 지금 이 함수를
@@ -52,8 +100,7 @@ export const YIELD_PRESET_RATES = {
 //   - robustness.ts의 가정 변형(assumption variants): 몬테카를로 강건성 점검에 쓰는 사본.
 //
 // restoreCustomYieldPreset은 프리셋 버튼과 함께 사라졌던 "사용자 프리셋 복원" 동작을 위한
-// 것이다. YieldPresetHelper의 「사용자 입력값」 버튼이 그 되돌릴 UI다 — 스냅샷이
-// 있을 때만 나타나 이 함수를 부른다.
+// 것이다. 현재 입력 UI에서는 복원 버튼을 표시하지 않지만 기존 데이터와 호출 경로를 보존한다.
 //
 // assets/privatePensions를 ?? []로 방어하는 이유: 이 함수를 호출하는 쪽(page.tsx가 넘기는
 // activeParams)이 과거 시나리오 데이터라서 최신 필드를 다 갖추지 못했을 가능성이 있다 —
@@ -81,18 +128,38 @@ export function applyYieldPreset(
   // 여기서만 빼두면 "보수적"을 골라도 ISA 홀로 높은 수익률을 유지해 계좌 간 서열이
   // 프리셋이 아니라 사용자 입력값으로 결정된다(economicScenarios.ts의 같은 판단 참조).
   // 키가 없는 옛 시나리오 데이터에 빈 배열을 새로 심지 않도록 있을 때만 교체한다.
-  const isaAccounts = params.isaAccounts?.map((i) => applyToMarketAccount(i, stockGrowth));
+  const isaAccounts = params.isaAccounts?.map((i) => applyToMarketAccount(i, i.investmentType === 'etf' && i.category ? categoryYieldRate(params, i.category, preset) : stockGrowth));
 
   return {
     ...params,
-    assets: (params.assets ?? []).map((a) => applyToMarketAccount(a, stockGrowth)),
+    ...(params.autoUpdateEtfReturns || params.autoUpdateEtfPrices ? { autoUpdateEtfReturns: false } : {}),
+    assets: (params.assets ?? []).map((a) => ({ ...applyToMarketAccount(a, categoryYieldRate(params, a.category, preset)),
+      ...(a.autoHistoricalReturn ? { autoHistoricalReturn: false } : {}) })),
     // **사적연금은 분해하지 않는다.** 연금 계좌 안에서는 배당세도 재투자 선택지도 없어
     // 총수익률만이 결과를 결정한다(decomposeReturn.ts의 명시적 규약). 그래서 배당률을
     // 함께 옮길 대상이 아니다.
-    privatePensions: (params.privatePensions ?? []).map((p) => ({ ...p, totalReturn: pensionReturn })),
+    privatePensions: (params.privatePensions ?? []).map((p) => ({ ...p, totalReturn: p.investmentType === 'etf' && p.category ? categoryYieldRate(params, p.category, preset) : pensionReturn })),
     ...(isaAccounts ? { isaAccounts } : {}),
     yieldPreset: preset,
     customYieldSnapshot,
+  };
+}
+
+/** 단일 ETF의 입력 도우미. 다른 자산이나 일괄 복원 스냅샷은 변경하지 않는다. */
+export function applyEtfYieldPreset(
+  params: SimulationParams,
+  assetId: string,
+  preset: keyof typeof YIELD_PRESET_RATES,
+): SimulationParams {
+  const matching = params.assets.filter((asset) => asset.id === assetId);
+  if (matching.length !== 1 || matching[0].type !== 'etf') return params;
+  const totalReturn = YIELD_PRESET_RATES[preset].stockGrowth;
+  if (matching[0].totalReturn === totalReturn && !matching[0].autoHistoricalReturn) return params;
+  return {
+    ...params,
+    assets: params.assets.map((asset) => asset.id === assetId ? { ...applyToMarketAccount(asset, totalReturn),
+      ...(asset.autoHistoricalReturn ? { autoHistoricalReturn: false } : {}) } : asset),
+    yieldPreset: 'custom',
   };
 }
 
@@ -108,8 +175,8 @@ export function applyYieldPreset(
  * 선택된 것처럼 보인다. resolveMonteCarloConfig가 같은 이유로 이미 실제 수익률에서 유도하는
  * 쪽을 택했다(volatilityPresets.ts) — 여기서도 같은 판단을 따른다.
  *
- * 비교 대상은 applyYieldPreset이 «쓰는» 것과 정확히 같다 — 일반자산·ISA의 totalReturn은
- * stockGrowth, 사적연금의 totalReturn은 pensionReturn. 배당률은 보지 않는다. 프리셋이
+ * 비교 대상은 applyYieldPreset이 «쓰는» 것과 정확히 같다 — 일반자산은 카테고리별 수익률,
+ * 미분류 자산·ISA는 stockGrowth, 사적연금은 pensionReturn. 배당률은 보지 않는다. 프리셋이
  * 약속하는 것(버튼 title)은 총수익률뿐이고, 배당률은 계좌마다 «비율»로 옮겨져 원래 값에
  * 의존하므로 되짚을 수 있는 값이 아니다.
  *
@@ -119,18 +186,17 @@ export function applyYieldPreset(
 export function matchedYieldPreset(
   params: SimulationParams
 ): 'conservative' | 'base' | 'aggressive' | undefined {
-  const marketReturns = [
-    ...(params.assets ?? []),
-    ...(params.isaAccounts ?? []),
-  ].map((account) => account.totalReturn);
-  const pensionReturns = (params.privatePensions ?? []).map((pension) => pension.totalReturn);
+  const marketReturns = (params.assets ?? []);
+  const isaReturns = params.isaAccounts ?? [];
+  const pensionReturns = params.privatePensions ?? [];
 
-  if (marketReturns.length === 0 && pensionReturns.length === 0) return undefined;
+  if (marketReturns.length === 0 && isaReturns.length === 0 && pensionReturns.length === 0) return undefined;
 
   return (Object.keys(YIELD_PRESET_RATES) as (keyof typeof YIELD_PRESET_RATES)[]).find((preset) => {
     const { stockGrowth, pensionReturn } = YIELD_PRESET_RATES[preset];
-    return marketReturns.every((rate) => rate === stockGrowth)
-      && pensionReturns.every((rate) => rate === pensionReturn);
+    return marketReturns.every((asset) => asset.totalReturn === categoryYieldRate(params, asset.category, preset))
+      && isaReturns.every((account) => account.totalReturn === (account.investmentType === 'etf' && account.category ? categoryYieldRate(params, account.category, preset) : stockGrowth))
+      && pensionReturns.every((account) => account.totalReturn === (account.investmentType === 'etf' && account.category ? categoryYieldRate(params, account.category, preset) : pensionReturn));
   });
 }
 
@@ -158,14 +224,14 @@ export function matchedYieldPreset(
  * totalReturn이 0 이하이면 비율을 낼 수 없다(0으로 나누거나 부호가 뒤집힌다). 그때는 배당률을
  * 새 총수익률로 잘라 «최소한» 가격상승률이 음수가 되지 않게만 한다.
  */
-function applyToMarketAccount<T extends { totalReturn: number; dividendYield: number }>(
+export function applyToMarketAccount<T extends { totalReturn: number; dividendYield: number }>(
   account: T,
   totalReturn: number
 ): T {
   return {
     ...account,
     totalReturn,
-    dividendYield: account.totalReturn > 0
+    dividendYield: totalReturn < 0 ? account.dividendYield : account.totalReturn > 0
       ? account.dividendYield * (totalReturn / account.totalReturn)
       : Math.min(account.dividendYield, totalReturn),
   };
@@ -185,7 +251,8 @@ function captureCustomYieldSnapshot(params: SimulationParams): CustomYieldSnapsh
 export function restoreCustomYieldPreset(params: SimulationParams): SimulationParams {
   const snapshot = params.customYieldSnapshot;
   if (!snapshot) {
-    return { ...params, yieldPreset: 'custom' };
+    return { ...params, ...(params.autoUpdateEtfReturns || params.autoUpdateEtfPrices ? { autoUpdateEtfReturns: false } : {}),
+      assets: params.assets.map((asset) => asset.autoHistoricalReturn ? { ...asset, autoHistoricalReturn: false } : asset), yieldPreset: 'custom' };
   }
 
   // isaAccounts는 이 필드가 추가되기 전에 저장된 스냅샷에는 없다. 그런 스냅샷으로도
@@ -197,7 +264,9 @@ export function restoreCustomYieldPreset(params: SimulationParams): SimulationPa
 
   return {
     ...params,
-    assets: (params.assets ?? []).map((a) => (a.id in snapshot.assets ? { ...a, totalReturn: snapshot.assets[a.id] } : a)),
+    ...(params.autoUpdateEtfReturns || params.autoUpdateEtfPrices ? { autoUpdateEtfReturns: false } : {}),
+    assets: (params.assets ?? []).map((a) => ({ ...a, ...(a.id in snapshot.assets ? { totalReturn: snapshot.assets[a.id] } : {}),
+      ...(a.autoHistoricalReturn ? { autoHistoricalReturn: false } : {}) })),
     privatePensions: (params.privatePensions ?? []).map((p) =>
       p.id in snapshot.privatePensions ? { ...p, totalReturn: snapshot.privatePensions[p.id] } : p
     ),

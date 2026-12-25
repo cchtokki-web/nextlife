@@ -1,4 +1,5 @@
 import React from 'react';
+import { SENSITIVITY_EXPLANATION } from './sensitivityExplanation';
 import { describeYieldAxisAnchors, SensitivityScenario } from '../../../../core/usecases/dashboard/computeSensitivityAnalysis';
 import { PlanAssetStatus } from '../../../../core/usecases/dashboard/resolvePlanAssetStatus';
 import { formatManwon } from '../../../../core/usecases/utility/utilityAnalysis';
@@ -176,7 +177,7 @@ export function SensitivityAnalysisSection({
       labelClassName="font-semibold"
       value={(
         <>
-          <span className="font-semibold">{formatManwon(baselineEndingAssets)}</span>
+          <span className="whitespace-nowrap font-semibold">{formatManwon(baselineEndingAssets)}</span>
           {baselineDepletionAge !== null && (
             <span className="block text-[11px] font-normal text-danger">{baselineDepletionAge}세 고갈</span>
           )}
@@ -195,7 +196,8 @@ export function SensitivityAnalysisSection({
 
   return (
     <section className="@container">
-      <h4 className="mb-1 text-sm font-semibold break-keep">민감도 분석 (핵심 가정 변화에 따른 영향)</h4>
+      <h4 id="sensitivity-analysis" tabIndex={-1} className="mb-1 text-sm font-semibold break-keep">민감도 분석 (핵심 가정 변화에 따른 영향)</h4>
+      <p className="mb-1 text-xs break-keep text-foreground-muted">{SENSITIVITY_EXPLANATION}</p>
       {frozenMonthlySpending !== undefined && (
         <p className="mb-1 text-xs break-keep text-foreground-muted">
           {scenarios.length}개 시나리오 모두 <strong>월 생활비 {formatManwon(frozenMonthlySpending)}을 고정</strong>한 채
@@ -279,7 +281,7 @@ export function SensitivityAnalysisSection({
                 <>
                   {/* 금액과 증감은 «한 덩어리»로 읽힌다. 좁은 폭에서 줄이 갈리더라도 괄호 안이
                       쪼개지지 않도록 증감만 통째로 붙여 둔다. */}
-                  <span className="font-semibold">{formatManwon(scenario.endingAssets)}</span>
+                  <span className="whitespace-nowrap font-semibold">{formatManwon(scenario.endingAssets)}</span>
                   {scenario.endingAssetsDelta !== 0 && (
                     <span className={`ml-1 whitespace-nowrap font-normal ${isWorse ? 'text-danger' : 'text-success'}`}>
                       ({deltaSign}

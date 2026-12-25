@@ -16,6 +16,42 @@ import { normalizeRetirementGoals } from '@/core/entities/retirementGoal';
 // 배열은 원소 단위로만 정제한다.
 
 describe('normalizeSimulationParams', () => {
+  test('ETF 자동 수익률 설정은 명시한 불리언만 복원한다', () => {
+    const params = { ...initialParams, assets: [{ ...initialParams.assets[0], autoHistoricalReturn: true }] };
+    expect(normalizeSimulationParams(JSON.parse(JSON.stringify(params))).assets[0].autoHistoricalReturn).toBe(true);
+    expect(normalizeSimulationParams(initialParams).assets[0]).not.toHaveProperty('autoHistoricalReturn');
+    expect(normalizeSimulationParams({ ...params, assets: [{ ...params.assets[0], autoHistoricalReturn: 'true' }] }).assets[0].autoHistoricalReturn).toBeUndefined();
+  });
+  test('자동 시세 반영은 명시된 불리언만 보존하며 기존 데이터에는 생성하지 않는다', () => {
+    expect(normalizeSimulationParams(initialParams)).not.toHaveProperty('autoUpdateEtfPrices');
+    expect(normalizeSimulationParams(initialParams)).not.toHaveProperty('autoUpdateEtfReturns');
+    expect(normalizeSimulationParams({ ...initialParams, autoUpdateEtfReturns: true }).autoUpdateEtfReturns).toBe(true);
+    expect(normalizeSimulationParams({ ...initialParams, autoUpdateEtfPrices: true }).autoUpdateEtfPrices).toBe(true);
+    expect(normalizeSimulationParams({ ...initialParams, autoUpdateEtfPrices: 'true' }).autoUpdateEtfPrices).toBeUndefined();
+  });
+  test('출생연도는 선택 입력으로 JSON 복원 시 보존하며 잘못된 값은 버린다', () => {
+    expect(normalizeSimulationParams(JSON.parse(JSON.stringify({ ...initialParams, birthYear: 1980 }))).birthYear).toBe(1980);
+    expect(normalizeSimulationParams(initialParams)).not.toHaveProperty('birthYear');
+    for (const birthYear of ['1980', 1980.5, -1]) {
+      expect(normalizeSimulationParams({ ...initialParams, birthYear }).birthYear).toBeUndefined();
+    }
+  });
+  test('비교 기준은 JSON 저장 후 복원하고 중첩 기준은 제거한다', () => {
+    const snapshot = structuredClone(initialParams);
+    const raw = { ...structuredClone(initialParams), investmentBaseline: {
+      capturedAt: '2026-10-31T00:00:00.000Z', params: { ...snapshot, investmentBaseline: { params: {} } },
+    } };
+    const result = normalizeSimulationParams(JSON.parse(JSON.stringify(raw)));
+    expect(result.investmentBaseline?.capturedAt).toBe('2026-10-31T00:00:00.000Z');
+    expect(result.investmentBaseline?.params.assets).toEqual(snapshot.assets);
+    expect(result.investmentBaseline?.params).not.toHaveProperty('investmentBaseline');
+  });
+
+  test('잘못된 비교 기준은 현재 계획을 변경하지 않는다', () => {
+    const result = normalizeSimulationParams({ ...initialParams, investmentBaseline: { capturedAt: 'invalid', params: {} } });
+    expect(result.investmentBaseline).toBeUndefined();
+    expect(result.assets).toEqual(initialParams.assets);
+  });
   test('정상 데이터는 값을 바꾸지 않는다', () => {
     expect(normalizeSimulationParams(structuredClone(initialParams))).toEqual(initialParams);
   });

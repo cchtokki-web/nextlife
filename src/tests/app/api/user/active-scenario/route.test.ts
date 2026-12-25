@@ -11,7 +11,9 @@ vi.mock('@/infrastructure/db/prisma', () => ({
   prisma: {
     user: {
       updateMany: vi.fn(),
+      findUnique: vi.fn(),
     },
+    $transaction: vi.fn(),
     scenario: {
       findUnique: vi.fn(),
       findMany: vi.fn(),
@@ -51,6 +53,8 @@ function stubOwnedScenarios(ids: string[]) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(prisma.$transaction).mockImplementation((async (callback: (tx: typeof prisma) => unknown) => callback(prisma)) as never);
+  vi.mocked(prisma.user.findUnique).mockResolvedValue({ securityKeyResetPending: false } as never);
   mockedGetServerSession.mockResolvedValue({ user: { id: USER_ID } } as never);
   mockedUpdateMany.mockResolvedValue({ count: 1 });
   stubScenarioOwner(USER_ID);
@@ -113,9 +117,19 @@ describe('PUT /api/user/active-scenario', () => {
     expect(mockedUpdateMany).not.toHaveBeenCalled();
   });
 
+  test('local id rejects a pending or deleted user without writes', async () => {
+    vi.mocked(prisma.user.findUnique).mockResolvedValue({ securityKeyResetPending: true } as never);
+    expect((await put({ scenarioId: 'local-default' })).status).toBe(409);
+    vi.mocked(prisma.user.findUnique).mockResolvedValue(null);
+    expect((await put({ scenarioId: 'local-default' })).status).toBe(404);
+    expect(mockedUpdateMany).not.toHaveBeenCalled();
+    expect(mockedScenarioFindUnique).not.toHaveBeenCalled();
+  });
+
   // 세션 전략이 jwt라 탈퇴한 계정의 쿠키가 만료까지 살아 있다. 없는 행을 만들지 않는다.
   test('User 행이 없으면 401이다', async () => {
     mockedUpdateMany.mockResolvedValue({ count: 0 });
+    vi.mocked(prisma.user.findUnique).mockResolvedValue(null);
 
     const res = await put({ scenarioId: SCENARIO_ID });
 
@@ -205,7 +219,7 @@ describe('PUT /api/user/active-scenario — 비교 목록', () => {
     const res = await put({ scenarioId: SCENARIO_ID, compareScenarioIds: ['s2'] });
 
     expect(res.status).toBe(200);
-    expect(mockedUpdateMany).toHaveBeenCalledTimes(1);
+    expect(mockedUpdateMany).toHaveBeenCalledTimes(2);
     expect(mockedUpdateMany).toHaveBeenCalledWith({
       where: { id: USER_ID },
       data: {

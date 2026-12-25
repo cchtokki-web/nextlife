@@ -22,15 +22,22 @@ export type AssetCurrency = 'KRW' | 'USD';
 
 export type AssetMarket = 'US_ETF' | 'KR_ETF' | 'IRP' | 'PENSION' | 'OTHER';
 
+export type InvestmentCategory = 'index' | 'growth' | 'dividend' | 'income' | 'bond' | 'other';
+export type YieldPreset = 'conservative' | 'base' | 'aggressive';
+export type CategoryYieldRates = Partial<Record<InvestmentCategory, Partial<Record<YieldPreset, number>>>>;
+
 export interface InvestmentAsset {
   id: string;
   type: 'stock' | 'etf';
   ticker: string;
   name: string;
+  category?: InvestmentCategory;
   quantity: number;
   averagePrice: number;
   /** 배당을 포함한 연 총수익률. % 단위, 예: 10.5% -> 10.5 */
   totalReturn: number;
+  /** 사용자가 켠 경우 수정 종가의 과거 연환산 수익률을 시나리오를 열 때 조회한다. */
+  autoHistoricalReturn?: boolean;
   /**
    * totalReturn 중 «현금으로 분배되는» 비율. % 단위, 예: 3% -> 3
    *
@@ -63,6 +70,7 @@ export type AccountInvestmentType = 'custom' | 'deposit' | 'etf';
 
 export interface PrivatePension {
   id: string;
+  category?: InvestmentCategory;
   type: PrivatePensionType;
   investmentType?: AccountInvestmentType;
   ticker?: string;
@@ -291,6 +299,7 @@ export type IsaAccountType = 'general' | 'low_income';
 
 export interface IsaAccount {
   id: string;
+  category?: InvestmentCategory;
   type: IsaAccountType;
   investmentType?: AccountInvestmentType;
   ticker?: string;
@@ -317,6 +326,20 @@ export interface CustomYieldSnapshot {
 }
 
 export interface SimulationParams {
+  categoryYieldRates?: CategoryYieldRates;
+  categoryCustomYieldRates?: Partial<Record<InvestmentCategory, number>>;
+  categoryYieldMode?: YieldPreset | 'custom' | 'auto';
+  /** 현재 계획의 ETF 시세를 시나리오를 열 때 자동 반영한다. 미지정 시 꺼짐. */
+  autoUpdateEtfPrices?: boolean;
+  /** ETF의 과거 연환산 수익률을 공통으로 갱신한다. 미지정 시 기존 개별 설정을 유지한다. */
+  autoUpdateEtfReturns?: boolean;
+  /** 선택한 경우 현재 연도에서 빼어 연도 기준 나이를 계산한다. */
+  birthYear?: number;
+  /** 사용자가 확정한 최초 비교 기준. 현재 시뮬레이션 입력에는 사용하지 않는다. */
+  investmentBaseline?: {
+    capturedAt: string;
+    params: Omit<SimulationParams, 'investmentBaseline'>;
+  };
   userProfile: UserProfile;
   // 목표 기반 기본 입력. optional인 이유는 기존 로컬/E2EE 시나리오가 이 필드 없이 저장돼
   // 있기 때문이다.

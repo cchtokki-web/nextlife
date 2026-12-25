@@ -33,30 +33,20 @@ describe('POST /api/auth/security-key/reset', () => {
     sendEmailMock.mockResolvedValue({} as never);
   });
 
-  test('데이터는 지우지 않고 새 키 검증 대기 상태로 만든 뒤 이메일을 보낸다', async () => {
+  test('기존 계정 재발급은 부작용 없이 차단한다', async () => {
     const response = await POST(request());
-    expect(response.status).toBe(200);
-    expect(updateUserMock).toHaveBeenCalledWith({
-      where: { id: 'user-1' },
-      data: { securityKeyHash: 'new-hash', securityKeyResetPending: true },
-    });
-    expect(sendEmailMock).toHaveBeenCalledWith('user@example.com', 'NEW234');
-  });
-
-  test('메일 발송에 실패하면 기존 로그인 키와 대기 상태를 복원한다', async () => {
-    sendEmailMock.mockRejectedValue(new Error('smtp failure'));
-    const response = await POST(request());
-    expect(response.status).toBe(500);
-    expect(updateUserMock).toHaveBeenLastCalledWith({
-      where: { id: 'user-1' },
-      data: { securityKeyHash: 'old-hash', securityKeyResetPending: false },
-    });
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ code: 'KEY_RESET_DISABLED' });
+    expect(findUserMock).not.toHaveBeenCalled();
+    expect(updateUserMock).not.toHaveBeenCalled();
+    expect(sendEmailMock).not.toHaveBeenCalled();
   });
 
   test('가입 여부를 응답으로 노출하지 않는다', async () => {
     findUserMock.mockResolvedValue(null);
     const response = await POST(request('missing@example.com'));
-    expect(response.status).toBe(200);
+    expect(response.status).toBe(503);
+    expect(findUserMock).not.toHaveBeenCalled();
     expect(sendEmailMock).not.toHaveBeenCalled();
   });
 });

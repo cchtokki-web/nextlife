@@ -166,7 +166,7 @@ describe('AmountField', () => {
     const input = screen.getByLabelText('현재 잔액');
 
     fireEvent.change(input, { target: { value: '' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Increase value' }));
+    fireEvent.click(screen.getByRole('button', { name: '현재 잔액 증가' }));
 
     expect(input).toHaveValue('10,000');
   });

@@ -21,9 +21,7 @@ export default function LoginForm({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
-  const [confirmingAccountReset, setConfirmingAccountReset] = useState(false);
   const [failedAttempts, setFailedAttempts] = useState(0);
-  const [confirmingReset, setConfirmingReset] = useState(false);
   const [isRuntimeDevMode, setIsRuntimeDevMode] = useState<boolean | null>(() =>
     process.env.NEXT_PUBLIC_DEV_MODE === 'true' ? true : null,
   );
@@ -73,19 +71,15 @@ export default function LoginForm({
       const response = await fetch('/api/auth/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: normalizedEmail, confirmReset: confirmingAccountReset }),
+        body: JSON.stringify({ email: normalizedEmail }),
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) {
-        if (data.code === 'ACCOUNT_RESET_REQUIRED') {
-          setConfirmingAccountReset(true);
-        }
         setError(data.error ?? '회원가입을 시작하지 못했습니다.');
         return;
       }
       setEmail(normalizedEmail);
       setMessage(data.message ?? '이메일로 보안키를 보냈습니다.');
-      setConfirmingAccountReset(false);
       setFlow('security-key');
       setTimeout(() => keyRefs.current[0]?.focus(), 50);
     } catch {
@@ -138,37 +132,14 @@ export default function LoginForm({
       const session = await getSession();
       const userId = session?.user?.id;
       if (!userId) throw new Error('Session was not created');
-      localStorage.setItem(e2eeKeyName(userId), securityKey);
-      localStorage.setItem(e2eeBackedUpKeyName(userId), 'true');
+      // 재발급 대기 계정의 로그인 키는 기존 데이터의 복구 키가 아닐 수 있다.
+      if (session.user.securityKeyResetPending === false) {
+        localStorage.setItem(e2eeKeyName(userId), securityKey);
+        localStorage.setItem(e2eeBackedUpKeyName(userId), 'true');
+      }
       window.location.href = result.url || '/simulator';
     } catch {
       setError('로그인 처리 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const requestSecurityKeyReset = async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const response = await fetch('/api/auth/security-key/reset', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email }),
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        setError(data.error ?? '보안키를 재발급하지 못했습니다.');
-        return;
-      }
-      setMessage('새 보안키를 이메일로 보냈습니다. 새 키를 입력하면 기존 데이터가 초기화되고 로그인됩니다.');
-      setKeyDigits(['', '', '', '', '', '']);
-      setFailedAttempts(0);
-      setConfirmingReset(false);
-      setTimeout(() => keyRefs.current[0]?.focus(), 50);
-    } catch {
-      setError('보안키 재발급 요청 중 오류가 발생했습니다.');
     } finally {
       setLoading(false);
     }
@@ -220,20 +191,14 @@ export default function LoginForm({
             <input id="email" type="email" required autoComplete="email" className={styles.input} placeholder="example@example.com" value={email} onChange={(event) => setEmail(event.target.value)} />
           </div>
           {error && <div role="alert" className={styles.errorMessage}>{error}</div>}
-          {confirmingAccountReset && (
-            <div className={styles.resetWarning}>
-              <strong>기존 계정을 초기화하시겠습니까?</strong>
-              <p>새 보안키로 로그인하면 기존 시나리오와 자산 데이터가 모두 삭제됩니다. 이 작업은 되돌릴 수 없습니다.</p>
-            </div>
-          )}
           <button type="submit" disabled={loading} className={styles.submitBtn}>
             {loading
               ? '보안키 발송 중...'
               : isRegistering
-                ? confirmingAccountReset ? '초기화하고 새 보안키 받기' : '가입하고 보안키 받기'
+                ? '가입하고 보안키 받기'
                 : '보안키 입력하기'}
           </button>
-          <button type="button" className={styles.textBtn} onClick={() => { setFlow('choose'); setConfirmingAccountReset(false); setError(null); }}>취소</button>
+          <button type="button" className={styles.textBtn} onClick={() => { setFlow('choose'); setError(null); }}>취소</button>
         </form>
       )}
 
@@ -266,22 +231,9 @@ export default function LoginForm({
             {loading ? '확인 중...' : isRegistering ? '가입 및 로그인' : '로그인'}
           </button>
           {failedAttempts >= 5 && !isRegistering && (
-            confirmingReset ? (
-              <div className={styles.resetWarning}>
-                <strong>정말 초기화하시겠습니까?</strong>
-                <p>새 보안키를 이메일로 보내드립니다. 그 키를 입력하면 기존 자산 데이터가 모두 삭제되며 되돌릴 수 없습니다.</p>
-                <div className={styles.resetActions}>
-                  <button type="button" className={styles.secondaryBtn} onClick={() => setConfirmingReset(false)}>취소</button>
-                  <button type="button" className={styles.dangerBtn} disabled={loading} onClick={requestSecurityKeyReset}>수락하고 재전송</button>
-                </div>
-              </div>
-            ) : (
-              <button type="button" className={styles.dangerBtn} onClick={() => setConfirmingReset(true)}>
-                데이터 초기화 및 보안키 재전송
-              </button>
-            )
+            <div className={styles.resetWarning}>보안키 재발급은 데이터 보호를 위해 일시적으로 이용할 수 없습니다. 기존 보안키로 로그인해 주세요.</div>
           )}
-          <button type="button" className={styles.textBtn} onClick={() => { setFlow(isRegistering ? 'register-email' : 'login-email'); setError(null); setConfirmingReset(false); }}>이메일 주소 다시 입력</button>
+          <button type="button" className={styles.textBtn} onClick={() => { setFlow(isRegistering ? 'register-email' : 'login-email'); setError(null); }}>이메일 주소 다시 입력</button>
         </form>
       )}
     </div>

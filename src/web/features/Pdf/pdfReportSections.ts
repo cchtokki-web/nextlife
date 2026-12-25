@@ -2,11 +2,13 @@ import { RiskAlert } from '../../../core/usecases/dashboard/computeRiskAlerts';
 import { describeMonteCarloAssumptions } from '../../../core/usecases/montecarlo/describeAssumptions';
 import { describeSuccessRates, describeHardGoalRelationship } from '../../../core/usecases/montecarlo/describeSuccessRates';
 import { describeSustainableSpendingBasis } from '../../../core/usecases/dashboard/describeSustainableSpendingBasis';
-import { ExecutionRoadmap } from '../../../core/usecases/dashboard/computeExecutionRoadmap';
+import { ExecutionRoadmap, selectRoadmapAdjustments } from '../../../core/usecases/dashboard/computeExecutionRoadmap';
+import { formatValue as formatRoadmapValue } from '../Dashboard/charts/chartFormatters';
+import { SENSITIVITY_EXPLANATION } from '../Dashboard/expert/sensitivityExplanation';
 import { describeYieldAxisAnchors, SensitivityScenario } from '../../../core/usecases/dashboard/computeSensitivityAnalysis';
 import { PlanAssetStatus } from '../../../core/usecases/dashboard/resolvePlanAssetStatus';
 import { ShortfallReport } from '../../../core/usecases/dashboard/computeShortfallSummary';
-import { KeyLever } from '../../../core/usecases/dashboard/computeKeyLevers';
+import { KEY_LEVERS_ORDER_NOTE, KeyLever } from '../../../core/usecases/dashboard/computeKeyLevers';
 import { SustainableSpendingAdvice } from '../../../core/usecases/dashboard/computeSustainableSpendingAdvice';
 import {
   PLAN_CONFIDENCE_BAND_LABEL,
@@ -17,7 +19,7 @@ import {
 import { NationalPensionExplanation } from '../../../core/usecases/pension/explainNationalPension';
 import { describeStrategyOutcomeChanges } from '../../../core/usecases/dashboard/describeStrategyOutcomeChanges';
 import type { StrategyPlanOutcome } from '../../../core/usecases/dashboard/summarizePlanOutcome';
-import { SimulationParams } from '../../../core/entities/types';
+import { SimulationParams, SimulationYearlyResult } from '../../../core/entities/types';
 import { formatManwon } from '../../../core/usecases/utility/utilityAnalysis';
 import { MonteCarloResult } from '../../../core/entities/montecarlo';
 import {
@@ -30,7 +32,7 @@ import {
 import { describeUnscoredGoals } from '../../../core/usecases/goals/goalScoreSupport';
 import { SequenceRiskResult } from '../../../core/usecases/montecarlo/sequenceRisk';
 import { OptimizationOutcome } from '../../../core/strategy/StrategyOptimizer';
-import { CandidateRecommendation, PRIMARY_SELECTION_NOTE } from '../../../core/recommendation/RecommendationEngine';
+import { CandidateRecommendation, PRIMARY_SELECTION_NOTE, improvesOnCurrentPlan } from '../../../core/recommendation/RecommendationEngine';
 import { RetirementGoalType } from '../../../core/entities/retirementGoal';
 import { RETIREMENT_GOAL_CONSTRAINT_LABELS } from '../../../core/entities/retirementGoal';
 import type { GoalConflictVerdict } from '../../../core/evaluation/EvaluationEngine';
@@ -39,7 +41,8 @@ import {
   describeSustainableSpendingLimit,
   type SustainableSpendingLimitInput,
 } from '../../../core/usecases/dashboard/describeSustainableSpendingLimit';
-import { hardConstraintLabel, RETIREMENT_GOAL_CATALOG } from '../RetirementGoals/goalCatalog';
+import { RETIREMENT_GOAL_CATALOG } from '../RetirementGoals/goalCatalog';
+import { describeBlockedConstraints, RECHECK_CONSTRAINTS } from '../Dashboard/recommendation/describeBlockedConstraints';
 import { describeStrategyChanges } from '../../../core/usecases/dashboard/describeStrategyChanges';
 import { explainGoalShortfall } from '../../../core/usecases/dashboard/explainGoalShortfall';
 import type { StrategyOptimizationStatus } from '../../hooks/useStrategyOptimization';
@@ -157,7 +160,7 @@ export function renderKeyLeversSection(levers: KeyLever[]): string {
     <div style="border: 1px solid #e2e8f0; background-color: #f8fafc; border-radius: 8px; padding: 12px 14px; margin-bottom: 12px;">
       <p style="margin: 0 0 2px; font-size: 12.5px; font-weight: 700; color: #0f172a;">무엇부터 바꿔야 하나</p>
       <p style="margin: 0 0 7px; font-size: 10px; color: #64748b; line-height: 1.4;">목표 기반 전략 추천과 별개로, 현재 계획에서 먼저 살펴볼 항목입니다.</p>
-      <p style="margin: 0 0 8px; font-size: 10.5px; color: #64748b;">이미 계산된 결과에서 영향이 큰 순서로 정리했습니다. 아래로 갈수록 효과가 작습니다.</p>
+      <p style="margin: 0 0 8px; font-size: 10.5px; color: #64748b;">${KEY_LEVERS_ORDER_NOTE}</p>
       ${violationBasisHtml}
       <ol style="margin: 0; padding-left: 16px;">${rows}</ol>
     </div>
@@ -237,6 +240,8 @@ export function renderPlanVerdictSection(input: {
            ${expectancy}세 예상자산(중앙값) ${formatValue(terminalAssetDisplay.amount)}
          </p>
          <p style="margin: 4px 0 0; font-size: 10px; color: #64748b;">입력한 수익률, 물가, 연금, 수명 및 시장 변동 가정 범위 내의 시뮬레이션 결과이며 실제 미래 결과를 보장하지 않습니다.</p>
+         ${describeGoalSuccessCriteria(monteCarlo.goalConditions, expectancy, formatValue) ? `<p style="margin: 4px 0 0; font-size: 10px; color: #64748b;">판정 조건: ${describeGoalSuccessCriteria(monteCarlo.goalConditions, expectancy, formatValue)}</p>` : ''}
+         ${judged && goalConfidenceSuffix(judged) ? '<p style="margin: 4px 0 0; font-size: 10px; color: #64748b;">신뢰구간은 유한한 시행 횟수에 따른 추정의 불확실성을 나타냅니다.</p>' : ''}
          ${goalCoverageNote(monteCarlo.goalConditions)}
          ${hardGoalSuccessNote(judged?.hardGoalSuccess ?? null)}`,
         verdictAccent(confidence)
@@ -493,6 +498,7 @@ export function renderSustainableSpendingLimitSection(input: SustainableSpending
 // 추천 자리가 통째로 비는데, 그러면 "추천할 것이 없는 계획"으로 읽힌다.
 export function renderStrategyRecommendationSection(input: {
   recommendations?: readonly CandidateRecommendation[];
+  currentGoalProbability?: number;
   /**
    * ☆추천 배지가 붙는 카드. 화면(StrategyRecommendationCards)이 받는 것과 같은 값이다.
    *
@@ -517,7 +523,7 @@ export function renderStrategyRecommendationSection(input: {
   formatValue: (value: number) => string;
 }): string {
   const {
-    recommendations, primary, status, unsupportedHardGoals, outcome,
+    recommendations, primary, status, unsupportedHardGoals, outcome, currentGoalProbability,
     baselineOutcome, sustainableSpendingAdvice, params, formatValue,
   } = input;
 
@@ -552,14 +558,18 @@ export function renderStrategyRecommendationSection(input: {
            describeSustainableSpendingBasis(params.userProfile.expectancy)}</p>`
       : '';
     return `<div style="border: 1px solid #fecaca; background-color: #fef2f2; border-radius: 8px; padding: 12px 14px;">
-        <p style="margin: 0; font-size: 13px; font-weight: 700; color: #b91c1c;">어떤 전략으로도 목표에 도달하지 못합니다</p>
-        <p style="margin: 6px 0 0; font-size: 12px; color: #475569;">전략 ${outcome.validatedCount}개를 검증했지만 모두 목표 달성 확률이 0%입니다.</p>
+        <p style="margin: 0; font-size: 13px; font-weight: 700; color: #b91c1c;">추천된 전략의 목표 달성 확률이 0%입니다</p>
+        <p style="margin: 6px 0 0; font-size: 12px; color: #475569;">전략 ${outcome.validatedCount}개를 검증했지만 추천된 전략의 목표 달성 확률은 모두 0%입니다.</p>
         ${gap}
-        <p style="margin: 10px 0 0; font-size: 12px; color: #0f172a;">목표 생활비를 낮추거나, 은퇴 전 저축·연금 납입을 늘려야 합니다.</p>
+        <p style="margin: 10px 0 0; font-size: 12px; color: #0f172a;">${sustainableSpendingAdvice?.kind === 'overspending' ? '목표 생활비와 은퇴 전 적립액을 검토한 뒤 다시 분석해 보세요.' : '선택한 목표와 입력한 자산·적립액을 검토한 뒤 다시 분석해 보세요.'}</p>
       </div>`;
   }
 
   const finalRecommendations = recommendations ?? [];
+  if (currentGoalProbability !== undefined && finalRecommendations.length > 0
+    && finalRecommendations.every((item) => !improvesOnCurrentPlan(item.candidate, currentGoalProbability))) {
+    return notice('검증된 추천 후보 중 현재 계획보다 목표 달성 확률이 높은 전략을 찾지 못했습니다.');
+  }
   if (finalRecommendations.length === 0) {
     return notice(describeEmptyOutcome(outcome));
   }
@@ -698,22 +708,22 @@ function describeEmptyOutcome(outcome?: OptimizationOutcome): string {
   // 이 kind는 추천이 «있는» 경우에만 나오므로 현재 구조에서 여기까지 오지 않는다. 그래도
   // 적어 둔다 — 유니온이 늘었는데 이 함수만 모르면 조용히 마지막 폴백 문장으로 새어 나간다.
   if (outcome?.kind === 'no_candidate_reaches_goal') {
-    return `전략 ${outcome.validatedCount}개를 검증했지만 모두 목표 달성 확률이 0%입니다. 목표 생활비를 낮추거나, 은퇴 전 저축·연금 납입을 늘려야 합니다.`;
+    return `전략 ${outcome.validatedCount}개를 검증했지만 추천된 전략의 목표 달성 확률은 모두 0%입니다. 선택한 목표와 입력한 자산·적립액을 검토한 뒤 다시 분석해 보세요.`;
   }
   if (outcome?.kind === 'no_candidate_survived') {
-    const blocked = outcome.blockedBy.map(hardConstraintLabel).join(', ');
+    const guidance = describeBlockedConstraints(outcome.blockedBy);
     const base = outcome.hardConstraintRejectedCount > 0
-      ? `「${RETIREMENT_GOAL_CONSTRAINT_LABELS.HARD}」로 정한 목표를 동시에 만족하는 전략을 찾지 못했습니다${blocked ? ` — 후보를 막은 조건: ${blocked}` : ''}. 해당 목표의 조건 강도를 「${RETIREMENT_GOAL_CONSTRAINT_LABELS.SOFT}」으로 바꾸거나 목표치를 조정하면 후보를 찾을 수 있습니다.`
+      ? `「${RETIREMENT_GOAL_CONSTRAINT_LABELS.HARD}」로 정한 목표를 동시에 만족하는 전략을 찾지 못했습니다. ${guidance.join(' ')} ${RECHECK_CONSTRAINTS}`
       : '';
     const failed = outcome.failedCount > 0
-      ? `${base ? ' ' : ''}또한 전략 ${outcome.failedCount}개는 계산 중 오류로 평가하지 못했습니다.${outcome.firstFailureReason ? ` (원인: ${outcome.firstFailureReason})` : ''}`
+      ? `${base ? ' 또한 ' : ''}전략 ${outcome.failedCount}개는 계산 중 오류로 평가하지 못했습니다.${outcome.firstFailureReason ? ` (원인: ${outcome.firstFailureReason})` : ''}`
       : '';
     return `${base}${failed}` || '현재 목표 조건을 만족하는 추천 후보가 없습니다.';
   }
   return '현재 목표 조건을 만족하는 추천 후보가 없습니다.';
 }
 
-export function renderExecutionRoadmapSection(roadmap: ExecutionRoadmap): string {
+export function renderExecutionRoadmapSection(roadmap: ExecutionRoadmap, yearlyResults: SimulationYearlyResult[] = [], currency: 'KRW' | 'USD' = 'KRW'): string {
   const eventsHtml = roadmap.events
     .map((event) => {
       const hasWarning = event.items.some((item) => item.severity === 'warning');
@@ -728,10 +738,14 @@ export function renderExecutionRoadmapSection(roadmap: ExecutionRoadmap): string
           `
         )
         .join('');
+      const adjustmentsHtml = selectRoadmapAdjustments(roadmap, event.age, yearlyResults)
+        .filter(({ current, previous }) => formatRoadmapValue(current, currency) !== formatRoadmapValue(previous, currency))
+        .map(({ title, current, tax }) => `<div style="margin-bottom: 8px;"><strong style="font-size: 12px; color: #0f172a;">${title}</strong> <span style="font-size: 11px; color: #64748b;">월평균 ${formatRoadmapValue(current, currency)} (${tax})</span></div>`)
+        .join('');
       return `
         <div style="display: flex; gap: 12px; margin-bottom: 12px; align-items: flex-start;">
           <div style="width: 52px; flex-shrink: 0; padding-top: 1px; font-size: 13px; line-height: 1.5; font-weight: 700; color: ${hasWarning ? '#EF4444' : '#3b82f6'};">${event.age}세</div>
-          <div style="flex-grow: 1;">${itemsHtml}</div>
+          <div style="flex-grow: 1;">${itemsHtml}${adjustmentsHtml}</div>
         </div>
       `;
     })
@@ -870,6 +884,7 @@ export function renderSensitivityTableSection(
     })
     .join('');
   return `
+    <p style="margin: 0 0 6px; font-size: 10.5px; color: #64748b;">${SENSITIVITY_EXPLANATION}</p>
     ${frozenNoteHtml}
     ${returnNoteHtml}
     ${violationBasisNoteHtml}
@@ -1044,8 +1059,9 @@ export function renderMonteCarloSection(
       </tbody>
     </table>
     <p style="margin: 6px 0 0; font-size: 11px; color: #64748b;">
-      같은 평균 수익률이라도 해마다 오르내리면 결과는 이만큼 낮아집니다. 자산 추이 차트의
-      총 자산액 곡선은 흔들리지 않는다고 가정한 값이라 아랫줄에 해당합니다.
+      위 표는 시장 변동을 반영한 기말자산 분포와 변동 없이 기준 수익률을 적용한 결과를 비교합니다.
+      자산 추이 차트는 자료가 충분하면 나이별 중앙값을, 그렇지 않으면 기준 수익률 경로를 보여줍니다.
+      나이별 중앙값은 서로 다른 시행에서 올 수 있으므로 하나의 실제 시행 경로가 아닙니다.
     </p>
     ${depletionText}
     ${shortfallHtml}

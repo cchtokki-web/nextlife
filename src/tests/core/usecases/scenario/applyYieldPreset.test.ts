@@ -1,13 +1,17 @@
 import { describe, test, expect } from 'vitest';
 import {
   applyYieldPreset,
+  applyCustomCategoryYields,
+  applyEtfYieldPreset,
   matchedYieldPreset,
   matchesCustomYieldSnapshot,
   restoreCustomYieldPreset,
   YIELD_PRESET_RATES,
+  CATEGORY_YIELD_PRESET_RATES,
 } from '@/core/usecases/scenario/applyYieldPreset';
 import { priceGrowthRate } from '@/core/usecases/returns/decomposeReturn';
 import { SimulationParams } from '@/core/entities/types';
+import { SimulationEngine } from '@/core/usecases/SimulationEngine';
 import { compileStrategy } from '@/core/usecases/strategy/compileStrategy';
 import { normalizeSimulationParams } from '@/infrastructure/storage/normalizeSimulationParams';
 
@@ -41,6 +45,131 @@ const baseParams: SimulationParams = {
 };
 
 describe('applyYieldPreset', () => {
+  test('기존 ETF 계좌를 분류하고 공통 수익률은 분류별로 적용한다', () => {
+    const input = { ...baseParams,
+      assets: [{ ...baseParams.assets[0], ticker: 'QQQ', totalReturn: 11 }],
+      privatePensions: [{ ...baseParams.privatePensions[0], investmentType: 'etf' as const, ticker: '446720', totalReturn: 9 }],
+      isaAccounts: [{ id: 'i1', type: 'general' as const, investmentType: 'etf' as const, ticker: 'TLT', balance: 0, monthlyContribution: 0, totalReturn: 8, dividendYield: 2, currency: 'KRW' as const, maturityYears: 3 }],
+    };
+    const loaded = normalizeSimulationParams(JSON.parse(JSON.stringify(input)));
+    expect([loaded.assets[0].category, loaded.privatePensions[0].category, loaded.isaAccounts?.[0].category]).toEqual(['growth', 'dividend', 'bond']);
+    expect([loaded.assets[0].totalReturn, loaded.privatePensions[0].totalReturn, loaded.isaAccounts?.[0].totalReturn]).toEqual([11, 9, 8]);
+    const applied = applyYieldPreset(loaded, 'base');
+    expect([applied.assets[0].totalReturn, applied.privatePensions[0].totalReturn, applied.isaAccounts?.[0].totalReturn]).toEqual([6, 6, 3]);
+    const restored = normalizeSimulationParams(JSON.parse(JSON.stringify(applied)));
+    expect(restored.privatePensions[0].category).toBe('dividend');
+    expect(restored.isaAccounts?.[0].category).toBe('bond');
+  });
+  test('사용자 수익률은 분류된 자산에만 반영하고 다른 계좌는 유지한다', () => {
+    const custom = { index: 8, growth: 7, dividend: 6, income: 5, bond: 3, other: 4 };
+    const asset = { ...baseParams.assets[0], category: 'index' as const, autoHistoricalReturn: true };
+    const result = applyCustomCategoryYields({ ...baseParams, assets: [asset, { ...asset, id: 'unclassified', category: undefined }],
+      autoUpdateEtfReturns: true, categoryCustomYieldRates: custom });
+    expect(result.assets.map((item) => item.totalReturn)).toEqual([8, asset.totalReturn]);
+    expect(result.privatePensions).toEqual(baseParams.privatePensions);
+    expect(result.autoUpdateEtfReturns).toBe(false);
+    expect(result.assets.every((item) => !item.autoHistoricalReturn)).toBe(true);
+    expect(result.categoryYieldMode).toBe('custom');
+    const restored = normalizeSimulationParams(JSON.parse(JSON.stringify(result)));
+    expect(restored.categoryCustomYieldRates).toEqual(custom);
+    expect(restored.assets[0].totalReturn).toBe(8);
+  });
+
+  test('저장된 사용자 수익률이 시뮬레이션 결과에 반영된다', () => {
+    const base = { ...baseParams, userProfile: { currentAge: 40, retirementAge: 60, expectancy: 65, targetMonthlySpending: 0 },
+      assets: [{ ...baseParams.assets[0], category: 'index' as const, quantity: 1000, averagePrice: 10000, dividendYield: 0 }],
+      privatePensions: [], nationalPension: { expectedMonthlyAmount: 0 } };
+    const rates = { index: 2, growth: 6, dividend: 6, income: 5, bond: 3, other: 6 };
+    const run = (rate: number) => {
+      const input = applyCustomCategoryYields({ ...base, categoryCustomYieldRates: { ...rates, index: rate } });
+      const saved = normalizeSimulationParams(JSON.parse(JSON.stringify(input)));
+      return new SimulationEngine().runSingle(compileStrategy(saved).params).yearlyResults.at(-1)!.totalAssets;
+    };
+    expect(run(8)).toBeGreaterThan(run(2));
+  });
+
+  test('세 모드는 분류별 초기 가정을 적용하고 사용자 수정값을 우선한다', () => {
+    const categories = ['index', 'growth', 'dividend', 'income', 'bond', 'other'] as const;
+    const assets = categories.map((category, i) => ({ ...baseParams.assets[0], id: `category-${i}`, category }));
+    const params: SimulationParams = { ...baseParams, assets, categoryYieldRates: { bond: { base: 4 } } };
+    for (const preset of ['conservative', 'base', 'aggressive'] as const) {
+      const applied = applyYieldPreset(params, preset);
+      expect(applied.assets.map((asset) => asset.totalReturn)).toEqual(categories.map((category) =>
+        category === 'bond' && preset === 'base' ? 4 : CATEGORY_YIELD_PRESET_RATES[category][preset]));
+      expect(matchedYieldPreset(applied)).toBe(preset);
+    }
+    expect(params.assets.map((asset) => asset.totalReturn)).toEqual([1, 1, 1, 1, 1, 1]);
+  });
+
+  test('카테고리 없는 기존 시나리오는 기존 프리셋 값을 보존한다', () => {
+    expect(applyYieldPreset(baseParams, 'base').assets[0].totalReturn).toBe(7);
+    expect(normalizeSimulationParams(baseParams).assets[0].totalReturn).toBe(1);
+  });
+
+  test('카테고리별 수익률을 적용하고 저장 정규화 후에도 보존한다', () => {
+    const assets = [
+      { ...baseParams.assets[0], id: 'index', category: 'index' as const },
+      { ...baseParams.assets[0], id: 'bond', category: 'bond' as const },
+      { ...baseParams.assets[0], id: 'unknown' },
+    ];
+    const params: SimulationParams = { ...baseParams, assets,
+      categoryYieldRates: { index: { base: 8 }, bond: { base: 4 } } };
+    const result = applyYieldPreset(params, 'base');
+    expect(result.assets.map((a) => a.totalReturn)).toEqual([8, 4, 7]);
+    expect(matchedYieldPreset(result)).toBe('base');
+    const restored = normalizeSimulationParams(JSON.parse(JSON.stringify(result)));
+    expect(restored.categoryYieldRates).toEqual(params.categoryYieldRates);
+    expect(restored.assets.map((a) => a.category)).toEqual(['index', 'bond', 'other']);
+    expect(compileStrategy(restored).params.assets.map((a) => a.totalReturn)).toEqual([8, 4, 7]);
+  });
+
+  test('카테고리별 가정이 실제 시뮬레이션 자산 결과에 반영된다', () => {
+    const common: SimulationParams = { ...baseParams,
+      userProfile: { currentAge: 40, retirementAge: 60, expectancy: 65, targetMonthlySpending: 0 },
+      assets: [{ ...baseParams.assets[0], category: 'index', quantity: 1000, averagePrice: 10000, dividendYield: 0 }],
+      privatePensions: [], nationalPension: { expectedMonthlyAmount: 0 },
+      categoryYieldRates: { index: { base: 2, aggressive: 10 } } };
+    const engine = new SimulationEngine();
+    const low = engine.runSingle(compileStrategy(applyYieldPreset(common, 'base')).params);
+    const high = engine.runSingle(compileStrategy(applyYieldPreset(common, 'aggressive')).params);
+    expect(high.yearlyResults.at(-1)!.totalAssets).toBeGreaterThan(low.yearlyResults.at(-1)!.totalAssets);
+  });
+
+  test('음수 총수익률 가정도 배당률을 음수로 바꾸지 않는다', () => {
+    const params: SimulationParams = { ...baseParams,
+      assets: [{ ...baseParams.assets[0], category: 'income', totalReturn: 10, dividendYield: 4 }],
+      categoryYieldRates: { income: { base: -2 } } };
+    const result = applyYieldPreset(params, 'base');
+    expect(result.assets[0].totalReturn).toBe(-2);
+    expect(result.assets[0].dividendYield).toBe(4);
+  });
+
+  test('개별 ETF에만 기존 프리셋을 적용하고 배당 비중을 유지한다', () => {
+    const etf = { ...baseParams.assets[0], type: 'etf' as const, totalReturn: 10, dividendYield: 4 };
+    const other = { ...etf, id: 'a2', totalReturn: 12 };
+    const params = { ...baseParams, assets: [etf, other] };
+    const result = applyEtfYieldPreset(params, etf.id, 'conservative');
+    expect(result.assets[0].totalReturn).toBe(5);
+    expect(result.assets[0].dividendYield).toBe(2);
+    expect(result.assets[1]).toBe(other);
+    expect(result.privatePensions).toBe(params.privatePensions);
+    expect(result.yieldPreset).toBe('custom');
+    expect(params.assets[0].totalReturn).toBe(10);
+  });
+
+  test('개별 또는 일괄 프리셋을 선택하면 기존 자동 수익률 모드를 해제한다', () => {
+    const etf = { ...baseParams.assets[0], type: 'etf' as const, totalReturn: 7, autoHistoricalReturn: true };
+    const params = { ...baseParams, assets: [etf] };
+    expect(applyEtfYieldPreset(params, etf.id, 'base').assets[0].autoHistoricalReturn).toBe(false);
+    expect(applyYieldPreset(params, 'base').assets[0].autoHistoricalReturn).toBe(false);
+  });
+
+  test('중복 ID 또는 ETF가 아닌 자산에는 적용하지 않는다', () => {
+    expect(applyEtfYieldPreset(baseParams, 'a1', 'base')).toBe(baseParams);
+    const etf = { ...baseParams.assets[0], type: 'etf' as const };
+    const duplicate = { ...baseParams, assets: [etf, etf] };
+    expect(applyEtfYieldPreset(duplicate, etf.id, 'base')).toBe(duplicate);
+  });
   test('conservative 프리셋은 자산 totalReturn를 5, 연금 totalReturn을 3으로 설정한다', () => {
     const result = applyYieldPreset(baseParams, 'conservative');
     expect(result.assets[0].totalReturn).toBe(5);

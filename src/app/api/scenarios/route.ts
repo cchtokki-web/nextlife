@@ -1,26 +1,44 @@
 import { NextResponse } from 'next/server';
-import { getServerSession } from 'next-auth/next';
-import { authOptions } from '@/core/utils/authOptions';
+import { getAppSession } from '@/core/utils/getAppSession';
 import { prisma } from '@/infrastructure/db/prisma';
-import { markE2eeEnabled } from '@/infrastructure/db/e2ee';
 import { isEncryptedPayload } from '@/core/utils/crypto';
 import { isDevMode } from '@/core/utils/isDevMode';
 import { MAX_SCENARIO_COUNT } from '@/core/utils/scenarioLimits';
 import { parseCompareScenarioIds } from '@/core/utils/compareScenarios';
 
-export async function GET(_req: Request) {
+// X-Expected-User-Id는 인증 수단이 아니다. 쿠키 세션으로 인증한 뒤, 요청을 시작한
+// 시점의 계정과 현재 인증된 계정이 같은지 precondition으로만 확인한다. DB 조회·
+// 트랜잭션·개발 사용자 생성보다 먼저 실패해야 오래된 탭의 요청이 다른 계정에 적용되지 않는다.
+function expectedUserIdMismatch(req: Request, sessionUserId: string): NextResponse | null {
+  const expectedUserId = req.headers.get('X-Expected-User-Id');
+  if (!expectedUserId) {
+    return NextResponse.json({ error: '요청한 계정을 확인할 수 없습니다. 새로고침 후 다시 시도해 주세요.' }, { status: 428 });
+  }
+  if (expectedUserId !== sessionUserId) {
+    return NextResponse.json({ error: '계정이 변경되어 시나리오 요청을 중단했습니다. 다시 시도해 주세요.' }, { status: 409 });
+  }
+  return null;
+}
+
+export async function GET(req: Request) {
   try {
-    const session = await getServerSession(authOptions);
+    const session = await getAppSession();
 
     if (!session || !session.user || !session.user.id) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
+    const mismatch = expectedUserIdMismatch(req, session.user.id);
+    if (mismatch) return mismatch;
+
     const userId = session.user.id;
 
-    let user = await prisma.user.findUnique({
+    return await prisma.$transaction(async tx => {
+    // Serialize maintenance with reset, without changing pending rows.
+    await tx.$executeRaw`UPDATE "User" SET "securityKeyResetPending" = "securityKeyResetPending" WHERE "id" = ${userId} AND "securityKeyResetPending" = false`;
+    let user = await tx.user.findUnique({
       where: { id: userId },
-      include: { scenarios: { orderBy: { createdAt: 'asc' } } },
+      include: { scenarios: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] } },
     });
 
     if (!user) {
@@ -33,35 +51,25 @@ export async function GET(_req: Request) {
       if (!isDevMode()) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
       }
-      user = await prisma.user.create({
+      user = await tx.user.create({
         data: {
           id: userId,
           email: session.user.email || null,
           name: session.user.name || null,
           tier: session.user.tier || 'basic'
         },
-        include: { scenarios: { orderBy: { createdAt: 'asc' } } },
+        include: { scenarios: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] } },
       });
     }
 
     let scenarios = user.scenarios;
 
-    // Cleanup duplicate default scenarios (keep the oldest, delete the newer duplicates)
-    const defaultScenarios = scenarios.filter(s => s.isDefault);
-    if (defaultScenarios.length > 1) {
-      const [, ...duplicates] = defaultScenarios;
-      const duplicateIds = duplicates.map(d => d.id);
-      await prisma.scenario.deleteMany({
-        where: {
-          id: { in: duplicateIds }
-        }
-      });
-      scenarios = scenarios.filter(s => !duplicateIds.includes(s.id));
-    }
+    // Multiple default rows may contain distinct user data. Keep every row and
+    // its original flag; the oldest (then lowest id) is the canonical first one.
 
     // Legacy data migration: If no scenarios exist, but there is simulationData, create a default scenario
-    if (scenarios.length === 0 && user.simulationData) {
-      const defaultScenario = await prisma.scenario.create({
+    if (!user.securityKeyResetPending && scenarios.length === 0 && user.simulationData) {
+      const defaultScenario = await tx.scenario.create({
         data: {
           userId: user.id,
           name: '기본 시나리오',
@@ -89,9 +97,13 @@ export async function GET(_req: Request) {
 
     // 암호문이 하나라도 있으면 이 계정은 잠겨 있는 것이다. 플래그가 아직 없는 기존 계정을
     // 여기서 소급해 세운다 — 첫 쓰기를 기다리면, 그 전에 다른 브라우저가 키 없이 열 수 있다.
-    const hasCiphertext = formattedScenarios.some(s => isEncryptedPayload(s.data));
-    if (hasCiphertext && !user.e2eeEnabledAt) {
-      await markE2eeEnabled(user.id);
+    // This separate payload has no writable scenario ID. Only expose it for a
+    // pending legacy-only account; clients must treat it as read-only.
+    const pendingLegacyData = user.securityKeyResetPending && scenarios.length === 0 && user.simulationData
+      ? JSON.parse(user.simulationData) : null;
+    const hasCiphertext = formattedScenarios.some(s => isEncryptedPayload(s.data)) || isEncryptedPayload(pendingLegacyData);
+    if (hasCiphertext && !user.e2eeEnabledAt && !user.securityKeyResetPending) {
+      await tx.user.updateMany({ where: { id: user.id, e2eeEnabledAt: null }, data: { e2eeEnabledAt: new Date() } });
     }
     const e2eeEnabled = Boolean(user.e2eeEnabledAt) || hasCiphertext;
 
@@ -102,12 +114,15 @@ export async function GET(_req: Request) {
     return NextResponse.json(
       {
         data: formattedScenarios,
+        pendingLegacyData,
         e2eeEnabled,
+        securityKeyResetPending: user.securityKeyResetPending,
         lastActiveScenarioId: user.lastActiveScenarioId ?? null,
         compareScenarioIds: parseCompareScenarioIds(user.compareScenarioIds),
       },
       { status: 200 }
     );
+    });
   } catch (error) {
     console.error('Error fetching scenarios:', error);
     return NextResponse.json({ error: 'Failed to fetch scenarios' }, { status: 500 });
@@ -116,11 +131,14 @@ export async function GET(_req: Request) {
 
 export async function POST(req: Request) {
   try {
-    const session = await getServerSession(authOptions);
+    const session = await getAppSession();
 
     if (!session || !session.user || !session.user.id) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
+
+    const mismatch = expectedUserIdMismatch(req, session.user.id);
+    if (mismatch) return mismatch;
 
     const userId = session.user.id;
 
@@ -148,12 +166,23 @@ export async function POST(req: Request) {
       });
     }
 
+    if (user.securityKeyResetPending) {
+      return NextResponse.json({ error: '보안키 초기화가 보류되어 읽기 전용입니다.' }, { status: 409 });
+    }
+
     const body = await req.json();
     const { name, data, isDefault = false } = body;
 
     if (!name || !data) {
       return NextResponse.json({ error: 'Missing name or data' }, { status: 400 });
     }
+
+    return await prisma.$transaction(async tx => {
+    await tx.$executeRaw`UPDATE "User" SET "securityKeyResetPending" = "securityKeyResetPending" WHERE "id" = ${userId} AND "securityKeyResetPending" = false`;
+    const currentUser = await tx.user.findUnique({ where: { id: userId } });
+    if (!currentUser) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    if (currentUser.securityKeyResetPending) return NextResponse.json({ error: '보안키 초기화가 보류되어 읽기 전용입니다.' }, { status: 409 });
+    user = currentUser;
 
     // 잠긴 계정에 평문을 쓰려는 요청은 거부한다. 클라이언트도 막지만, 클라이언트만 막으면
     // 배포 전 번들이 열려 있는 탭·아직 새로고침하지 않은 다른 기기·세션 쿠키를 가진 요청이
@@ -168,31 +197,28 @@ export async function POST(req: Request) {
     }
 
     if (isDefault) {
-      const existingDefault = await prisma.scenario.findFirst({
+      // Create-only: an existing default belongs to an earlier (possibly
+      // concurrent) request. Never overwrite its data/name/updatedAt, the
+      // legacy mirror, or e2ee flags — report the conflict instead.
+      const existingDefault = await tx.scenario.findFirst({
         where: {
           userId: user.id,
           isDefault: true,
         },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       });
 
       if (existingDefault) {
-        const updatedScenario = await prisma.scenario.update({
-          where: { id: existingDefault.id },
-          data: {
-            data: JSON.stringify(data),
-          },
-        });
-        if (encrypted) await markE2eeEnabled(user.id);
         return NextResponse.json(
-          { data: { ...updatedScenario, data: JSON.parse(updatedScenario.data) } },
-          { status: 200 }
+          { error: '기본 시나리오가 이미 있습니다. 기존 시나리오를 불러와 확인해 주세요.', code: 'DEFAULT_SCENARIO_EXISTS' },
+          { status: 409 }
         );
       }
     }
 
     // 병합으로 이미 5개를 넘은 계정도 기존 행은 그대로 보존한다. 신규 생성만 막으므로
     // 6개에서 하나를 삭제해 5개가 되어도 더 만들 수 없고, 4개가 된 뒤에만 하나를 추가할 수 있다.
-    const scenarioCount = await prisma.scenario.count({ where: { userId: user.id } });
+    const scenarioCount = await tx.scenario.count({ where: { userId: user.id } });
     if (scenarioCount >= MAX_SCENARIO_COUNT) {
       return NextResponse.json(
         { error: `시나리오는 최대 ${MAX_SCENARIO_COUNT}개까지만 생성할 수 있습니다.` },
@@ -200,7 +226,7 @@ export async function POST(req: Request) {
       );
     }
 
-    const newScenario = await prisma.scenario.create({
+    const newScenario = await tx.scenario.create({
       data: {
         userId: user.id,
         name,
@@ -211,12 +237,13 @@ export async function POST(req: Request) {
 
     // 쓰기가 성공한 뒤에 세운다. 먼저 세우면 쓰기가 실패했을 때 "플래그는 섰는데 암호문은
     // 없는" 계정이 남고, 그 상태에서는 맞는 키도 검증할 수 없다.
-    if (encrypted) await markE2eeEnabled(user.id);
+    if (encrypted) await tx.user.updateMany({ where: { id: user.id, e2eeEnabledAt: null }, data: { e2eeEnabledAt: new Date() } });
 
     return NextResponse.json(
       { data: { ...newScenario, data: JSON.parse(newScenario.data) } },
       { status: 201 }
     );
+    });
   } catch (error) {
     console.error('Error creating scenario:', error);
     return NextResponse.json({ error: 'Failed to create scenario' }, { status: 500 });

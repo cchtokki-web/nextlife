@@ -42,6 +42,102 @@
   background: color-mix(in srgb, var(--panel-bg) 38%, transparent);
 }
 
+.goalChangeContainer {
+  container: goal-change / inline-size;
+}
+
+.goalChangeDecisionActions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin-top: 1rem;
+}
+
+.goalChangeGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin-top: 1rem;
+  padding: 0;
+  list-style: none;
+}
+
+@container goal-change (min-width: 700px) {
+  .goalChangeProposalGrid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+
+@container goal-change (max-width: 600px) {
+  .goalChangeGrid, .goalChangeDecisionActions { grid-template-columns: 1fr; }
+}
+
+.goalChangeCard {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-width: 0;
+  padding: 1.1rem;
+  border: 1px solid var(--card-border);
+  border-radius: 20px;
+  background: var(--panel-bg);
+}
+
+.goalChangeCardHeader h4 {
+  margin-top: 0.35rem;
+  color: var(--foreground);
+  font-size: 1rem;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+/* 한 줄/두 줄 제목이 섞여도 네 카드의 확률 행은 같은 높이에서 시작한다. */
+.goalChangeProposalGrid .goalChangeCardHeader { min-height: 4.25rem; }
+
+.goalChangeCategory {
+  color: var(--primary);
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.goalChangeMetrics { margin-top: 0.25rem; }
+.goalChangeMetrics > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.5rem;
+}
+.goalChangeMetrics dt { white-space: nowrap; }
+
+.goalChangeConfidence,
+.goalChangeConditions {
+  color: var(--foreground-muted);
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
+
+.goalChangeApply,
+.goalChangeUndoButton {
+  width: 100%;
+  margin-top: auto;
+  padding: 0.55rem 0.75rem;
+  border: none;
+  border-radius: 12px;
+  background: var(--primary);
+  color: #fff;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: opacity 0.2s ease;
+}
+
+.goalChangeUndoButton {
+  border: 1px solid color-mix(in srgb, var(--primary) 45%, var(--card-border));
+  background: color-mix(in srgb, var(--primary) 10%, var(--panel-bg));
+  color: var(--foreground);
+}
+
+.goalChangeApply:hover,
+.goalChangeUndoButton:hover { opacity: 0.9; }
+
 .statusList {
   display: grid;
   gap: 0.75rem;
@@ -73,7 +169,7 @@
 
 .diagnosisGrid {
   display: grid;
-  grid-template-columns: minmax(0, 0.75fr) minmax(0, 1.75fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.75rem;
   margin-top: 1.25rem;
 }
@@ -599,7 +695,7 @@
   cursor: pointer;
 }
 
-.chartTabs button[aria-selected='true'] {
+.chartTabs button[aria-pressed='true'] {
   background: var(--primary);
   color: white;
 }
@@ -608,7 +704,7 @@
   .container { gap: 1.5rem; }
   .groupContent { padding: 0.5rem; border-radius: 20px; }
   .groupHeader { padding: 0 0.1rem; }
-  .diagnosisGrid { grid-template-columns: 1fr; }
+  .diagnosisGrid, .goalChangeGrid, .goalChangeDecisionActions { grid-template-columns: 1fr; }
   /* 좁은 화면에서는 카드를 세로로 쌓는다 — 위의 열 배치를 되돌려야 한다. */
   .recommendationGrid { grid-auto-flow: row; }
   .currentPlanFacts, .unreachableGoalGap { grid-template-columns: 1fr; gap: 0.65rem; }
@@ -803,6 +899,30 @@
   font-size: 0.78rem;
   line-height: 1.55;
   color: var(--foreground-muted);
+}
+
+.sensitivityLink {
+  color: var(--primary);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.modelLimitations {
+  margin-top: 1rem;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  color: var(--foreground-muted);
+  font-size: 0.78rem;
+  line-height: 1.55;
+}
+.modelLimitations strong { color: var(--foreground); }
+.modelLimitations p { margin-top: 0.3rem; }
+.modelLimitations button {
+  margin-top: 0.4rem;
+  color: var(--primary);
+  text-decoration: underline;
+  cursor: pointer;
 }
 
 /* 추천 카드의 확률 아래에 붙는 「현재 계획보다 N%p 높음/낮음」. 카드가 지금보다 나쁜지를
