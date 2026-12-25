@@ -42,7 +42,6 @@ import { describeSentinelAxes } from './sentinelAxisLabels';
 import { LegacySimulationAdapter } from '../../../core/domain/input/LegacySimulationAdapter';
 import { LegacyEvaluationEngine } from '../../../core/evaluation/LegacyEvaluationEngine';
 import { GoalChangeSuggestions } from './recommendation/GoalChangeSuggestions';
-import { RetirementDelayPreview } from './kpi/RetirementDelayPreview';
 
 interface DashboardSectionProps {
   scenarioId?: string | null;
@@ -355,11 +354,6 @@ export const DashboardSection: React.FC<DashboardSectionProps> = ({
           {currentGoalProbability === undefined && (
             <p className={styles.deterministicNote}>확률 검증 전에는 기준 시나리오의 생존·생활비 부족 여부만 진단합니다.</p>
           )}
-          <RetirementDelayPreview
-            key={JSON.stringify([scenarioId, rawParams, result.calculatedTargetSpending])}
-            params={rawParams}
-            sustainableMonthly={result.calculatedTargetSpending}
-          />
         </section>
       </DashboardGroup>
 
