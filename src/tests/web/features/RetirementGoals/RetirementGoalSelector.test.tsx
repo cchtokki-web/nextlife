@@ -844,16 +844,16 @@ describe('RetirementGoalSelector', () => {
       fireEvent.click(screen.getByRole('button', { name: /안정형/ }));
 
       expect(screen.getByRole('button', { name: /안정형/ })).toHaveAttribute('aria-pressed', 'true');
-      for (const label of ['여유형', '일찍 그만둘래요', '남기고 싶은 형']) {
+      for (const label of ['여유형', '조기은퇴형', '상속형']) {
         expect(screen.getByRole('button', { name: new RegExp(label) }))
           .toHaveAttribute('aria-pressed', 'false');
       }
     });
 
-    test('「남기고 싶은 형」의 상속 금액은 2년치 생활비 시드이다', () => {
+    test('「상속형」의 상속 금액은 2년치 생활비 시드이다', () => {
       render(<SelectorHarness />);
 
-      fireEvent.click(screen.getByRole('button', { name: /남기고 싶은 형/ }));
+      fireEvent.click(screen.getByRole('button', { name: /상속형/ }));
 
       expect(screen.getByLabelText('남기고 싶은 최소 자산'))
         .toHaveValue((3500000 * 24).toLocaleString());

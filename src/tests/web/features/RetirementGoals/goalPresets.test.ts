@@ -8,8 +8,8 @@ describe('GOAL_PRESETS', () => {
     expect(GOAL_PRESETS).toEqual([
       expect.objectContaining({ id: 'stable', label: '안정형' }),
       expect.objectContaining({ id: 'comfortable', label: '여유형' }),
-      expect.objectContaining({ id: 'early', label: '일찍 그만둘래요' }),
-      expect.objectContaining({ id: 'bequest', label: '남기고 싶은 형' }),
+      expect.objectContaining({ id: 'early', label: '조기은퇴형' }),
+      expect.objectContaining({ id: 'bequest', label: '상속형' }),
     ]);
     for (const preset of GOAL_PRESETS) {
       expect(preset.description).toBeTruthy();

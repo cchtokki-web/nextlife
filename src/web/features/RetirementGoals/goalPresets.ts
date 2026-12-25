@@ -33,7 +33,7 @@ export const GOAL_PRESETS: readonly GoalPreset[] = [
   },
   {
     id: 'early',
-    label: '일찍 그만둘래요',
+    label: '조기은퇴형',
     description: '일찍 은퇴하고 생활비를 안정적으로 지키는 노후',
     goals: [
       { type: 'EARLY_RETIREMENT', constraintType: 'HARD' },
@@ -42,7 +42,7 @@ export const GOAL_PRESETS: readonly GoalPreset[] = [
   },
   {
     id: 'bequest',
-    label: '남기고 싶은 형',
+    label: '상속형',
     description: '남길 자산과 기말 자산을 지키는 노후',
     goals: [
       { type: 'INHERITANCE', constraintType: 'HARD' },
