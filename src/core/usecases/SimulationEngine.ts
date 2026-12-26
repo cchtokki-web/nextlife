@@ -15,6 +15,7 @@ import {
 import { getRetirementGrade, RetirementGrade } from '../entities/retirementGrade';
 import { roundToWon } from '../entities/money';
 import { computeLifetimeUtility, inflationFactorForYear } from './utility/UtilityEngine';
+import type { EconomicStressWindow } from './scenario/economicStressWindow';
 import { computeAnnualHealthcareCostBreakdown } from './healthcare/healthcareCosts';
 import { assessHealthInsuranceDependent } from './healthcare/healthInsuranceDependentAssessment';
 import { spendingMultiplierForAge } from './spending/spendingCurve';
@@ -454,9 +455,10 @@ export class LegacySimulationEngine implements SimulationEngineContract {
     activeAssets: readonly ActiveAsset[],
     activePensions: readonly ActivePension[],
     activeIsas: readonly ActiveIsa[],
-    shockAnnualPercentPoints: number
+    shockAnnualPercentPoints: number,
   ): void {
     const shock = shockAnnualPercentPoints / 100;
+    const adjustmentFor = (account: { shockBeta: number }) => shock * account.shockBeta;
 
     // **계좌마다 배율이 다르다.** 예전에는 사적연금만 상수 배율(4/7)을 받고 나머지는
     // 1.0이었다. 그 상수는 연금 계좌에 무엇이 들어 있든 언제나 43%를 깎아, 총수익률
@@ -464,13 +466,13 @@ export class LegacySimulationEngine implements SimulationEngineContract {
     // 포트폴리오 가중평균의 비를 쓴다(shockBeta 주석). 잔액가중 평균이 1.0이므로
     // 포트폴리오 전체가 받는 충격의 크기는 유도된 변동성 그대로다.
     for (const asset of activeAssets) {
-      asset.growthRateMonthly = toMonthlyCompoundRate(asset.growthRateAnnual + shock * asset.shockBeta);
+      asset.growthRateMonthly = toMonthlyCompoundRate(asset.growthRateAnnual + adjustmentFor(asset));
     }
     for (const pension of activePensions) {
-      pension.returnRateMonthly = toMonthlyCompoundRate(pension.returnRateAnnual + shock * pension.shockBeta);
+      pension.returnRateMonthly = toMonthlyCompoundRate(pension.returnRateAnnual + adjustmentFor(pension));
     }
     for (const isa of activeIsas) {
-      isa.returnRateMonthly = toMonthlyCompoundRate(isa.returnRateAnnual + shock * isa.shockBeta);
+      isa.returnRateMonthly = toMonthlyCompoundRate(isa.returnRateAnnual + adjustmentFor(isa));
     }
   }
 
@@ -821,8 +823,14 @@ export class LegacySimulationEngine implements SimulationEngineContract {
   runSingle(
     params: SimulationParams,
     returnPath?: ReturnShockPath,
-    simulationStartYear: number = new Date().getFullYear()
+    simulationStartYear: number = new Date().getFullYear(),
+    economicStress?: EconomicStressWindow,
   ): StrategySimulationResult {
+    // Stress calculations are not supported by the production simulation engine.
+    // Reject before inspecting the plan, including for nominal and malformed inputs.
+    if (economicStress !== undefined) {
+      throw new InvalidSimulationInputError('Economic stress is unsupported');
+    }
     if (!params || !params.userProfile) {
       return {
         yearlyResults: [], depletionAge: null, endingAssets: 0,
@@ -987,12 +995,13 @@ export class LegacySimulationEngine implements SimulationEngineContract {
       };
       // 경로가 없으면 아예 호출하지 않는다(applyReturnShock 주석 참고). 경로가 짧으면
       // 남은 해는 충격 0으로 본다 — 던지지 않는다.
-      if (returnPath !== undefined) {
-        this.applyReturnShock(activeAssets, activePensions, activeIsas, returnPath[y] ?? 0);
-      }
       const currentAge = startAge + y;
       const currentYear = simulationStartYear + y;
       const isRetired = currentAge >= userProfile.retirementAge;
+      if (returnPath !== undefined) {
+        this.applyReturnShock(activeAssets, activePensions, activeIsas, returnPath[y] ?? 0);
+      }
+      const nominalFactor = inflationFactorForYear(params, currentAge);
 
       let annualDividendIncome = 0;
       let annualNationalPensionIncome = 0;
@@ -1090,7 +1099,7 @@ export class LegacySimulationEngine implements SimulationEngineContract {
       let monthlyTargetSpending = 0;
       if (isRetired && spendingStrategy !== 'dividend_only') {
         const baseMonthly = inflationMode === 'nominal'
-          ? userProfile.targetMonthlySpending * Math.pow(1 + infRateAnnual, y)
+          ? userProfile.targetMonthlySpending * nominalFactor
           : userProfile.targetMonthlySpending;
         // 연령대별 배수. 곡선이 없으면 1이라 기존 계산과 비트 단위로 같다.
         // meetsSustainabilityGoal·UtilityEngine·MonthlySpendingComposition이 같은 함수를
@@ -1112,7 +1121,7 @@ export class LegacySimulationEngine implements SimulationEngineContract {
       //
       // 은퇴 전에는 목표 생활비가 0이라 부족분도 0이므로 바닥도 서지 않는다.
       const monthlyHardSpendingFloorDisplay = (params.hardSpendingFloor !== undefined && isRetired)
-        ? params.hardSpendingFloor * inflationFactorForYear(params, currentAge)
+        ? params.hardSpendingFloor * nominalFactor
         : 0;
 
       let monthlyNationalPensionDisplay = 0;
@@ -1125,7 +1134,7 @@ export class LegacySimulationEngine implements SimulationEngineContract {
       if (currentAge >= nationalPensionStartAge) {
         const nationalPensionAdjustmentFactor = getNationalPensionAdjustmentFactor(nationalPensionStartAge);
         const natAmountRaw = (inflationMode === 'nominal'
-          ? nationalPension.expectedMonthlyAmount * Math.pow(1 + infRateAnnual, y)
+          ? nationalPension.expectedMonthlyAmount * nominalFactor
           : nationalPension.expectedMonthlyAmount) * nationalPensionAdjustmentFactor;
 
         // 연금소득세는 연 단위로 계산해야 한다 — 연금소득공제와 누진세율이 모두 연간 총액
@@ -1143,7 +1152,7 @@ export class LegacySimulationEngine implements SimulationEngineContract {
       let monthlyOtherPreTaxTotalDisplay = 0;
       otherIncomes.forEach((income) => {
         const amount = inflationMode === 'nominal'
-          ? income.monthlyAmount * Math.pow(1 + infRateAnnual, y)
+          ? income.monthlyAmount * nominalFactor
           : income.monthlyAmount;
         const amountDisplay = this.convertValue(amount, income.currency, displayCurrency, exchangeRate);
         monthlyOtherIncomeTotalDisplay += amountDisplay;

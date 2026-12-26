@@ -1,4 +1,5 @@
 import { HealthcareAssumptions } from '../../entities/types';
+import { countStressYears, priceLevelAtAge, type EconomicStressWindow } from '../scenario/economicStressWindow';
 
 interface HealthcareCostInput {
   healthcare: HealthcareAssumptions | undefined;
@@ -11,6 +12,7 @@ interface HealthcareCostInput {
   yearsSinceRetirement: number;
   inflationMode: 'nominal' | 'real';
   inflationRate: number; // %
+  economicStress?: EconomicStressWindow;
 }
 
 // 그 해 의료비의 구성. 4% 룰(연 필요액 × 25)처럼 "이 필요가 영구히 반복된다"고 가정하는
@@ -39,7 +41,7 @@ export function computeAnnualHealthcareCost(input: HealthcareCostInput): number 
 // 반복 지출과 일회성 지출을 나눠 계산한다. 계산 규칙 자체는 위 설명과 같다.
 export function computeAnnualHealthcareCostBreakdown({
   healthcare, currentAge, retirementAge, simulationStartAge, yearsSinceRetirement,
-  inflationMode, inflationRate,
+  inflationMode, inflationRate, economicStress,
 }: HealthcareCostInput): HealthcareCostBreakdown {
   const none: HealthcareCostBreakdown = { recurring: 0, oneTime: 0, total: 0 };
   if (!healthcare || !healthcare.enabled) return none;
@@ -51,7 +53,13 @@ export function computeAnnualHealthcareCostBreakdown({
   // 실효 증가율이 -100% 이하면 Math.pow(음수, y)가 연도마다 부호를 뒤집어
   // 음수 의료비(= 공짜 돈)를 만든다. 밑을 0에서 잘라 막는다.
   const growthBase = Math.max(0, 1 + effectiveGrowthRate / 100);
-  const growthFactor = Math.pow(growthBase, Math.max(0, yearsSinceRetirement));
+  const growthSince = (age: number, years: number) => {
+    if (!economicStress || inflationMode !== 'real') return Math.pow(growthBase, years);
+    const stressedYears = countStressYears(economicStress, Math.max(age, simulationStartAge), currentAge);
+    const stressedBase = Math.max(0, 1 + (effectiveGrowthRate - economicStress.inflationIncrease) / 100);
+    return Math.pow(growthBase, years - stressedYears) * Math.pow(stressedBase, stressedYears);
+  };
+  const growthFactor = growthSince(retirementAge, Math.max(0, yearsSinceRetirement));
 
   // 명목 모드에서 오늘 화폐가치 입력을 그 시점의 명목 금액으로 올리는 계수.
   // baseMonthlyCost는 "은퇴 시점 월 의료비"를 오늘 화폐가치로 받고 growthFactor가
@@ -61,7 +69,9 @@ export function computeAnnualHealthcareCostBreakdown({
   // 작아진다. 실질 모드에서는 모든 금액이 오늘 화폐가치이므로 계수가 1이다.
   const nominalFactorAt = (age: number): number =>
     inflationMode === 'nominal'
-      ? Math.pow(Math.max(0, 1 + inflationRate / 100), Math.max(0, age - simulationStartAge))
+      ? economicStress
+        ? priceLevelAtAge(inflationRate, simulationStartAge, Math.max(simulationStartAge, age), economicStress)
+        : Math.pow(Math.max(0, 1 + inflationRate / 100), Math.max(0, age - simulationStartAge))
       : 1;
   const retirementNominalFactor = nominalFactorAt(retirementAge);
 
@@ -81,7 +91,7 @@ export function computeAnnualHealthcareCostBreakdown({
   if (healthcare.longTermCareEnabled && currentAge >= healthcare.longTermCareStartAge) {
     const yearsSinceLongTermCare = Math.max(0, currentAge - healthcare.longTermCareStartAge);
     recurring += healthcare.longTermCareMonthlyCost * 12
-      * Math.pow(growthBase, yearsSinceLongTermCare)
+      * growthSince(healthcare.longTermCareStartAge, yearsSinceLongTermCare)
       * nominalFactorAt(healthcare.longTermCareStartAge);
   }
 

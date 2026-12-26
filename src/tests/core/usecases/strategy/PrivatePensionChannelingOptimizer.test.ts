@@ -9,7 +9,8 @@ import { DomainError } from '@/core/entities/errors';
 import { DEFAULT_UTILITY_CONFIG } from '@/core/usecases/utility/utilityWeights';
 import { PrivatePension, SimulationParams, SimulationResult, UtilityBreakdown } from '@/core/entities/types';
 
-vi.mock('@/core/usecases/utility/UtilityEngine', () => ({
+vi.mock('@/core/usecases/utility/UtilityEngine', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/core/usecases/utility/UtilityEngine')>(),
   computeLifetimeUtility: vi.fn((result: SimulationResult) => ({
     score: result.retirementScore,
     components: { consumption: 0, depletionSafety: 0, pensionUtilization: 0, taxEfficiency: 0, taxationRisk: 0, bequestAdequacy: 0 },
